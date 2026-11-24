@@ -214,7 +214,7 @@ Downloads or streams the compiled `.ass` subtitle file directly.
 ---
 
 ### 3.6 `GET /api/v1/subtitles/presets`
-Lists all available system and custom subtitle styling presets with their full design parameters.
+Lists all six built-in subtitle styling presets with their complete typography, colors, and layout metrics.
 
 - **Response Status:** `200 OK`
 - **Response Schema:**
@@ -222,36 +222,209 @@ Lists all available system and custom subtitle styling presets with their full d
   {
     "presets": [
       {
-        "name": "KARAOKE_AMBER",
-        "display_name": "Karaoke Amber",
-        "font_family": "Montserrat",
-        "font_size": 88,
-        "primary_color": "#FFFFFF",
-        "highlight_color": "#F59E0B",
-        "outline_color": "#000000",
-        "outline_width": 8.0,
-        "shadow_depth": 3.0,
-        "vertical_position": "BOTTOM",
-        "max_words_per_line": 4,
-        "box_style": "OUTLINE"
+        "id": "MINIMAL",
+        "name": "Minimal",
+        "description": "Clean, unobtrusive captions with subtle outline for maximum clarity.",
+        "font_family": "Arial",
+        "font_size": 68,
+        "is_bold": false,
+        "is_italic": false,
+        "primary_color": "&H00FFFFFF",
+        "primary_color_hex": "#FFFFFF",
+        "secondary_color": "&H00E0E0E0",
+        "secondary_color_hex": "#E0E0E0",
+        "outline_color": "&H00000000",
+        "outline_color_hex": "#000000",
+        "back_color": "&H80000000",
+        "back_color_hex": "#00000080",
+        "outline_width": 2.0,
+        "shadow_depth": 0.0,
+        "alignment": 2,
+        "margin_l": 100,
+        "margin_r": 100,
+        "margin_v": 280,
+        "spacing": 1.0,
+        "border_style": 1,
+        "karaoke_mode": "none"
       },
       {
-        "name": "MODERN",
-        "display_name": "Modern Neon",
+        "id": "MODERN",
+        "name": "Modern",
+        "description": "Crisp contemporary styling with golden highlight accents.",
+        "font_family": "Montserrat",
+        "font_size": 76,
+        "is_bold": true,
+        "is_italic": false,
+        "primary_color": "&H00FFFFFF",
+        "primary_color_hex": "#FFFFFF",
+        "secondary_color": "&H0000D7FF",
+        "secondary_color_hex": "#FFD700",
+        "outline_color": "&H00000000",
+        "outline_color_hex": "#000000",
+        "back_color": "&H80000000",
+        "back_color_hex": "#00000080",
+        "outline_width": 4.0,
+        "shadow_depth": 2.0,
+        "alignment": 2,
+        "margin_l": 100,
+        "margin_r": 100,
+        "margin_v": 320,
+        "spacing": 1.5,
+        "border_style": 1,
+        "karaoke_mode": "kf"
+      },
+      {
+        "id": "BOLD",
+        "name": "Bold",
+        "description": "High-impact, punchy punchy captions with thick stroke for maximum visibility.",
+        "font_family": "Impact",
+        "font_size": 92,
+        "is_bold": true,
+        "is_italic": false,
+        "primary_color": "&H0000FFFF",
+        "primary_color_hex": "#FFFF00",
+        "secondary_color": "&H00FFFFFF",
+        "secondary_color_hex": "#FFFFFF",
+        "outline_color": "&H00000000",
+        "outline_color_hex": "#000000",
+        "back_color": "&H99000000",
+        "back_color_hex": "#00000099",
+        "outline_width": 8.0,
+        "shadow_depth": 4.0,
+        "alignment": 2,
+        "margin_l": 80,
+        "margin_r": 80,
+        "margin_v": 360,
+        "spacing": 2.0,
+        "border_style": 1,
+        "karaoke_mode": "kf"
+      },
+      {
+        "id": "KARAOKE_AMBER",
+        "name": "Karaoke Amber",
+        "description": "Dynamic word-by-word karaoke sweep glowing with warm amber highlights.",
         "font_family": "Montserrat",
         "font_size": 84,
-        "primary_color": "#FFFFFF",
-        "highlight_color": "#06B6D4",
-        "outline_color": "#000000",
-        "outline_width": 8.0,
+        "is_bold": true,
+        "is_italic": false,
+        "primary_color": "&H00FFFFFF",
+        "primary_color_hex": "#FFFFFF",
+        "secondary_color": "&H0000D7FF",
+        "secondary_color_hex": "#FFD700",
+        "outline_color": "&H00000000",
+        "outline_color_hex": "#000000",
+        "back_color": "&H80000000",
+        "back_color_hex": "#00000080",
+        "outline_width": 6.0,
         "shadow_depth": 3.0,
-        "vertical_position": "BOTTOM",
-        "max_words_per_line": 4,
-        "box_style": "OUTLINE"
+        "alignment": 2,
+        "margin_l": 90,
+        "margin_r": 90,
+        "margin_v": 380,
+        "spacing": 2.0,
+        "border_style": 1,
+        "karaoke_mode": "kf"
+      },
+      {
+        "id": "PODCAST",
+        "name": "Podcast",
+        "description": "Refined conversational typography suited for interviews, storytelling, and long-form audio clips.",
+        "font_family": "Roboto",
+        "font_size": 72,
+        "is_bold": true,
+        "is_italic": false,
+        "primary_color": "&H00F5F5F5",
+        "primary_color_hex": "#F5F5F5",
+        "secondary_color": "&H00FFC000",
+        "secondary_color_hex": "#00C0FF",
+        "outline_color": "&H001A1A1A",
+        "outline_color_hex": "#1A1A1A",
+        "back_color": "&H80000000",
+        "back_color_hex": "#00000080",
+        "outline_width": 3.5,
+        "shadow_depth": 2.0,
+        "alignment": 2,
+        "margin_l": 110,
+        "margin_r": 110,
+        "margin_v": 300,
+        "spacing": 1.0,
+        "border_style": 1,
+        "karaoke_mode": "k"
+      },
+      {
+        "id": "CINEMATIC",
+        "name": "Cinematic",
+        "description": "Letterbox cinematic subtitle style with wider character tracking and elegant framing.",
+        "font_family": "Georgia",
+        "font_size": 64,
+        "is_bold": false,
+        "is_italic": false,
+        "primary_color": "&H00EEEEEE",
+        "primary_color_hex": "#EEEEEE",
+        "secondary_color": "&H00D0D0D0",
+        "secondary_color_hex": "#D0D0D0",
+        "outline_color": "&H00000000",
+        "outline_color_hex": "#000000",
+        "back_color": "&HA0000000",
+        "back_color_hex": "#000000A0",
+        "outline_width": 2.5,
+        "shadow_depth": 2.0,
+        "alignment": 2,
+        "margin_l": 120,
+        "margin_r": 120,
+        "margin_v": 240,
+        "spacing": 3.0,
+        "border_style": 1,
+        "karaoke_mode": "none"
       }
-    ]
+    ],
+    "default_preset": "KARAOKE_AMBER",
+    "total": 6
   }
   ```
+
+---
+
+### 3.7 `GET /api/v1/subtitles/presets/{preset_id}`
+Retrieves visual properties for a specific preset by case-insensitive identifier.
+
+---
+
+### 3.8 `GET /api/v1/subtitles/fonts`
+Returns a sanitized list of installed local system fonts and curated subtitle fonts.
+Query parameter: `refresh` (`boolean`, default: `false`) to force an in-memory registry rescan.
+
+---
+
+### 3.9 `POST /api/v1/subtitles/fonts/validate`
+Validates whether a requested font family is installed on the host system and returns the effective fallback resolution.
+
+- **Request Body:** `{"font_family": "Montserrat"}`
+- **Response:**
+  ```json
+  {
+    "font_family": "Montserrat",
+    "is_available": false,
+    "resolved_font": "Arial",
+    "is_fallback": true,
+    "fallback_chain": ["Montserrat", "Arial", "Segoe UI", "Tahoma", "DejaVu Sans", "sans-serif"]
+  }
+  ```
+
+---
+
+### 3.10 `GET /api/v1/clips/{clip_id}/subtitles/style`
+Retrieves the active subtitle styling configuration for a clip, including resolved visual parameters, custom overrides, and font fallback indicators.
+
+---
+
+### 3.11 `PUT /api/v1/clips/{clip_id}/subtitles/style`
+Updates the clip's subtitle preset and/or custom style overrides with bounds validation, and immediately recompiles the `.ass` document atomically.
+
+---
+
+### 3.12 `POST /api/v1/clips/{clip_id}/subtitles/style/reset`
+Clears custom style overrides on the active subtitle track, restoring preset defaults, and recompiles the `.ass` document.
 
 ---
 

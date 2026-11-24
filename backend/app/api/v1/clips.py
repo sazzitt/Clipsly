@@ -30,12 +30,17 @@ from backend.app.services.queue import job_queue
 from backend.app.services.subtitles import (
     AssDocumentError,
     SubtitleGenerateRequest,
+    SubtitleStyleValidationError,
     SubtitleTrackResponse,
     SubtitleValidationError,
     compile_and_save_ass_for_clip,
     create_subtitle_track_for_clip,
+    font_manager,
     get_active_subtitle_track_for_clip,
+    get_preset,
     read_ass_file,
+    resolve_style,
+    validate_custom_overrides,
 )
 from backend.app.models.subtitle_track import SubtitleTrack
 
@@ -92,6 +97,24 @@ class UpdateClipRequest(BaseModel):
     subtitle_vertical_position: Optional[str] = Field(None)
     custom_subtitle_text: Optional[str] = Field(None)
     status: Optional[str] = Field(None)
+
+
+class SubtitleStyleUpdateRequest(BaseModel):
+    """Payload to update subtitle preset or custom style overrides."""
+    preset_name: Optional[str] = Field(None, description="Preset identifier (e.g. KARAOKE_AMBER)")
+    custom_style_overrides: Optional[Dict[str, Any]] = Field(None, description="Custom style overrides dictionary")
+    recompile: bool = Field(True, description="Whether to recompile ASS file immediately")
+
+
+class SubtitleStyleConfigResponse(BaseModel):
+    """Subtitle styling configuration response."""
+    clip_id: str
+    track_id: str
+    preset_name: str
+    custom_style_overrides: Optional[Dict[str, Any]] = None
+    resolved_style: Dict[str, Any]
+    resolved_font: str
+    is_font_fallback: bool
 
 
 def _serialize_clip(clip: Clip, video_filename: Optional[str] = None) -> Dict[str, Any]:
@@ -778,3 +801,169 @@ async def get_clip_subtitles(
         media_type="text/x-ssa; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{clip_id}.ass"'},
     )
+
+
+@router.get(
+    "/{clip_id}/subtitles/style",
+    response_model=SubtitleStyleConfigResponse,
+    summary="Get Subtitle Style Configuration",
+    description="Retrieves the active subtitle styling configuration, resolved visual parameters, and font fallback info.",
+)
+async def get_clip_subtitle_style(
+    clip_id: str,
+    db: AsyncSession = Depends(get_database),
+):
+    """Retrieves active styling configuration and resolved parameters for a clip."""
+    stmt_clip = select(Clip).where(Clip.id == clip_id)
+    clip_res = await db.execute(stmt_clip)
+    clip = clip_res.scalar_one_or_none()
+    if not clip:
+        raise NotFoundError(f"Clip '{clip_id}' not found.")
+
+    track = await get_active_subtitle_track_for_clip(session=db, clip_id=clip_id)
+    if not track:
+        raise NotFoundError(f"No active subtitle track found for clip '{clip_id}'. Please generate subtitles first.")
+
+    resolved_style = resolve_style(preset_name=track.preset_name, custom_overrides=track.custom_style_overrides)
+    resolved_font, is_fallback = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+
+    overrides = None
+    if track.custom_style_overrides:
+        try:
+            overrides = json.loads(track.custom_style_overrides)
+        except Exception:
+            overrides = None
+
+    return SubtitleStyleConfigResponse(
+        clip_id=clip_id,
+        track_id=track.id,
+        preset_name=track.preset_name,
+        custom_style_overrides=overrides,
+        resolved_style=resolved_style.to_api_dict(),
+        resolved_font=resolved_font,
+        is_font_fallback=is_fallback,
+    )
+
+
+@router.put(
+    "/{clip_id}/subtitles/style",
+    response_model=SubtitleStyleConfigResponse,
+    summary="Update Subtitle Style",
+    description="Updates subtitle preset and/or custom style overrides, validating parameters and recompiling the ASS document.",
+)
+async def update_clip_subtitle_style(
+    clip_id: str,
+    payload: SubtitleStyleUpdateRequest,
+    db: AsyncSession = Depends(get_database),
+):
+    """Applies preset change or custom overrides and atomically updates compiled ASS."""
+    stmt_clip = select(Clip).where(Clip.id == clip_id)
+    clip_res = await db.execute(stmt_clip)
+    clip = clip_res.scalar_one_or_none()
+    if not clip:
+        raise NotFoundError(f"Clip '{clip_id}' not found.")
+
+    track = await get_active_subtitle_track_for_clip(session=db, clip_id=clip_id)
+    if not track:
+        raise NotFoundError(f"No active subtitle track found for clip '{clip_id}'. Please generate subtitles first.")
+
+    # 1. Validate preset_name if provided
+    if payload.preset_name is not None:
+        p_name = payload.preset_name.strip().upper()
+        if not get_preset(p_name):
+            raise ValidationError(
+                f"Unknown preset '{payload.preset_name}'. Available: MINIMAL, MODERN, BOLD, KARAOKE_AMBER, PODCAST, CINEMATIC."
+            )
+        track.preset_name = p_name
+
+    # 2. Validate custom_style_overrides if provided
+    if payload.custom_style_overrides is not None:
+        try:
+            validated_overrides = validate_custom_overrides(payload.custom_style_overrides)
+            track.custom_style_overrides = json.dumps(validated_overrides)
+        except SubtitleStyleValidationError as e:
+            raise ValidationError(f"Invalid subtitle style overrides: {e}")
+
+    await db.commit()
+
+    # 3. Recompile ASS document if requested
+    if payload.recompile:
+        try:
+            await compile_and_save_ass_for_clip(session=db, clip_id=clip_id)
+        except Exception as e:
+            logger.error("Failed to recompile ASS document for clip %s: %s", clip_id, e)
+            raise AppException(
+                message=f"Failed to compile ASS subtitle document: {e}",
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                error_code="SUBTITLE_COMPILATION_FAILED",
+            )
+
+    # 4. Return resolved configuration
+    resolved_style = resolve_style(preset_name=track.preset_name, custom_overrides=track.custom_style_overrides)
+    resolved_font, is_fallback = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+
+    overrides = None
+    if track.custom_style_overrides:
+        try:
+            overrides = json.loads(track.custom_style_overrides)
+        except Exception:
+            overrides = None
+
+    return SubtitleStyleConfigResponse(
+        clip_id=clip_id,
+        track_id=track.id,
+        preset_name=track.preset_name,
+        custom_style_overrides=overrides,
+        resolved_style=resolved_style.to_api_dict(),
+        resolved_font=resolved_font,
+        is_font_fallback=is_fallback,
+    )
+
+
+@router.post(
+    "/{clip_id}/subtitles/style/reset",
+    response_model=SubtitleStyleConfigResponse,
+    summary="Reset Subtitle Style Overrides",
+    description="Resets custom style overrides to the active preset defaults and recompiles the ASS document.",
+)
+async def reset_clip_subtitle_style(
+    clip_id: str,
+    db: AsyncSession = Depends(get_database),
+):
+    """Resets custom style overrides to active preset defaults."""
+    stmt_clip = select(Clip).where(Clip.id == clip_id)
+    clip_res = await db.execute(stmt_clip)
+    clip = clip_res.scalar_one_or_none()
+    if not clip:
+        raise NotFoundError(f"Clip '{clip_id}' not found.")
+
+    track = await get_active_subtitle_track_for_clip(session=db, clip_id=clip_id)
+    if not track:
+        raise NotFoundError(f"No active subtitle track found for clip '{clip_id}'. Please generate subtitles first.")
+
+    track.custom_style_overrides = None
+    await db.commit()
+
+    try:
+        await compile_and_save_ass_for_clip(session=db, clip_id=clip_id)
+    except Exception as e:
+        logger.error("Failed to recompile ASS document for clip %s on reset: %s", clip_id, e)
+        raise AppException(
+            message=f"Failed to recompile ASS document on style reset: {e}",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            error_code="SUBTITLE_COMPILATION_FAILED",
+        )
+
+    resolved_style = resolve_style(preset_name=track.preset_name, custom_overrides=None)
+    resolved_font, is_fallback = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+
+    return SubtitleStyleConfigResponse(
+        clip_id=clip_id,
+        track_id=track.id,
+        preset_name=track.preset_name,
+        custom_style_overrides=None,
+        resolved_style=resolved_style.to_api_dict(),
+        resolved_font=resolved_font,
+        is_font_fallback=is_fallback,
+    )
+

@@ -21,12 +21,33 @@ from backend.app.services.subtitles.ass_timing import (
     ms_to_ass_timestamp,
     ms_to_centiseconds,
 )
+from backend.app.services.subtitles.font_manager import (
+    FontManager,
+    FontMetadata,
+    FontValidationResult,
+    font_manager,
+)
+from backend.app.services.subtitles.presets import (
+    BUILTIN_PRESETS,
+    DEFAULT_PRESET_ID,
+    SubtitlePreset,
+    get_preset,
+    list_presets,
+    resolve_style,
+)
 from backend.app.services.subtitles.schemas import (
     CaptionEventData,
     NormalizedWord,
     SubtitleEventResponse,
     SubtitleGenerateRequest,
     SubtitleTrackResponse,
+)
+from backend.app.services.subtitles.style_validator import (
+    SubtitleStyleOverrideSchema,
+    SubtitleStyleValidationError,
+    ass_to_web_hex_color,
+    validate_custom_overrides,
+    web_hex_to_ass_color,
 )
 from backend.app.services.subtitles.sync_service import (
     compile_and_save_ass_for_clip,
@@ -80,4 +101,19 @@ __all__ = [
     "validate_ass_document",
     "format_karaoke_dialogue_text",
     "AssDocumentError",
+    "FontManager",
+    "font_manager",
+    "FontMetadata",
+    "FontValidationResult",
+    "SubtitlePreset",
+    "BUILTIN_PRESETS",
+    "DEFAULT_PRESET_ID",
+    "list_presets",
+    "get_preset",
+    "resolve_style",
+    "SubtitleStyleValidationError",
+    "SubtitleStyleOverrideSchema",
+    "validate_custom_overrides",
+    "web_hex_to_ass_color",
+    "ass_to_web_hex_color",
 ]

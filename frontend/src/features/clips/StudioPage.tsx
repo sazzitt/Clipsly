@@ -3,7 +3,6 @@ import { useParams, Link } from "react-router-dom";
 import {
   Scissors,
   ArrowLeft,
-  Type,
   Download,
   RotateCcw,
   AlertCircle,
@@ -17,12 +16,12 @@ import { Button } from "../../components/ui/button";
 import { Badge } from "../../components/ui/badge";
 import { Skeleton } from "../../components/ui/skeleton";
 import { Progress } from "../../components/ui/progress";
-import { DisabledFeatureBadge } from "../../components/common/DisabledFeatureBadge";
 import { EntityStatusBadge } from "../../components/management";
 import { api, ClipslyApiError } from "../../services/api";
 import { useToast } from "../../hooks/useToast";
 import { Clip, ProcessingJob } from "../../types/api";
 import { GenerateClipModal } from "./components/GenerateClipModal";
+import { SubtitleStylingPanel } from "../subtitles";
 
 function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "N/A";
@@ -445,24 +444,8 @@ export const StudioPage: React.FC = () => {
               </CardContent>
             </Card>
 
-            {/* Subtitles Roadmap Notice Card */}
-            <Card>
-              <CardHeader className="pb-3">
-                <div className="flex items-center gap-2">
-                  <Type className="h-4 w-4 text-amber-400" />
-                  <CardTitle className="text-sm">Subtitles & Captions</CardTitle>
-                </div>
-                <CardDescription>
-                  Whisper word-synchronized karaoke captioning.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2">
-                <DisabledFeatureBadge phase="Phase 18" featureName="Subtitle & Caption Engine" />
-                <p className="text-[11px] text-muted-foreground leading-relaxed pt-1">
-                  ASS subtitle compilation, font styling presets, and word-level karaoke animations activate in Phase 18.
-                </p>
-              </CardContent>
-            </Card>
+            {/* Subtitles Styling & Presets Configuration Panel */}
+            <SubtitleStylingPanel clipId={clip.id} />
           </div>
         </div>
       )}

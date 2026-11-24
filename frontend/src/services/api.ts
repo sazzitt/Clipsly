@@ -16,6 +16,8 @@ import {
   ClipGenerationResponse,
   DashboardSummary,
   ExportJob,
+  FontMetadata,
+  FontValidationResult,
   Highlight,
   HighlightDetectionJobResponse,
   HighlightDetectionRequest,
@@ -25,6 +27,9 @@ import {
   PaginatedResponse,
   ProcessingJob,
   RootApiResponse,
+  SubtitlePreset,
+  SubtitleStyleConfig,
+  SubtitleStyleUpdateRequest,
   SystemHardwareTelemetry,
   SystemHealth,
   Transcript,
@@ -415,6 +420,47 @@ export const api = {
     getDownloadUrl: (clipId: string) => `${API_BASE_URL}/clips/${encodeURIComponent(clipId)}/download`,
     delete: (clipId: string, signal?: AbortSignal) =>
       request<{ success: boolean; id: string }>(`/clips/${clipId}`, { method: "DELETE", signal }),
+  },
+
+  subtitles: {
+    getPresets: (signal?: AbortSignal) =>
+      request<{ presets: SubtitlePreset[]; default_preset: string; total: number }>("/subtitles/presets", {
+        method: "GET",
+        signal,
+      }),
+    getPreset: (presetId: string, signal?: AbortSignal) =>
+      request<SubtitlePreset>(`/subtitles/presets/${encodeURIComponent(presetId)}`, {
+        method: "GET",
+        signal,
+      }),
+    getFonts: (refresh = false, signal?: AbortSignal) =>
+      request<{ fonts: FontMetadata[]; total: number }>(`/subtitles/fonts?refresh=${refresh}`, {
+        method: "GET",
+        signal,
+      }),
+    validateFont: (fontFamily: string, signal?: AbortSignal) =>
+      request<FontValidationResult>("/subtitles/fonts/validate", {
+        method: "POST",
+        body: JSON.stringify({ font_family: fontFamily }),
+        signal,
+      }),
+    getClipStyle: (clipId: string, signal?: AbortSignal) =>
+      request<SubtitleStyleConfig>(`/clips/${encodeURIComponent(clipId)}/subtitles/style`, {
+        method: "GET",
+        signal,
+      }),
+    updateClipStyle: (clipId: string, payload: SubtitleStyleUpdateRequest, signal?: AbortSignal) =>
+      request<SubtitleStyleConfig>(`/clips/${encodeURIComponent(clipId)}/subtitles/style`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    resetClipStyle: (clipId: string, signal?: AbortSignal) =>
+      request<SubtitleStyleConfig>(`/clips/${encodeURIComponent(clipId)}/subtitles/style/reset`, {
+        method: "POST",
+        signal,
+      }),
+    getAssUrl: (clipId: string) => `${API_BASE_URL}/clips/${encodeURIComponent(clipId)}/subtitles.ass`,
   },
 
   exports: {

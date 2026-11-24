@@ -386,8 +386,51 @@ describe("Phase 17: StudioPage Interactive Preview & Metadata", () => {
     });
   });
 
-  it("11. confirms Phase 18 subtitle roadmap notice is preserved", async () => {
+  it("11. confirms Phase 18 subtitle styling panel is rendered in Studio", async () => {
     vi.spyOn(api.clips, "get").mockResolvedValue(mockCompletedClip);
+    vi.spyOn(api.subtitles, "getPresets").mockResolvedValue({
+      presets: [],
+      default_preset: "KARAOKE_AMBER",
+      total: 0,
+    });
+    vi.spyOn(api.subtitles, "getFonts").mockResolvedValue({
+      fonts: [],
+      total: 0,
+    });
+    vi.spyOn(api.subtitles, "getClipStyle").mockResolvedValue({
+      clip_id: "clip-completed-1",
+      track_id: "track-1",
+      preset_name: "KARAOKE_AMBER",
+      custom_style_overrides: null,
+      resolved_style: {
+        id: "KARAOKE_AMBER",
+        name: "Karaoke Amber",
+        description: "Dynamic word-by-word sweep",
+        font_family: "Montserrat",
+        font_size: 84,
+        is_bold: true,
+        is_italic: false,
+        primary_color: "&H00FFFFFF",
+        primary_color_hex: "#FFFFFF",
+        secondary_color: "&H0000D7FF",
+        secondary_color_hex: "#FFD700",
+        outline_color: "&H00000000",
+        outline_color_hex: "#000000",
+        back_color: "&H80000000",
+        back_color_hex: "#00000080",
+        outline_width: 6.0,
+        shadow_depth: 3.0,
+        alignment: 2,
+        margin_l: 90,
+        margin_r: 90,
+        margin_v: 380,
+        spacing: 2.0,
+        border_style: 1,
+        karaoke_mode: "kf",
+      },
+      resolved_font: "Arial",
+      is_font_fallback: true,
+    });
 
     render(
       <MemoryRouter initialEntries={["/studio/clip-completed-1"]}>
@@ -400,10 +443,8 @@ describe("Phase 17: StudioPage Interactive Preview & Metadata", () => {
     );
 
     await waitFor(() => {
-      expect(screen.getByText(/Subtitle & Caption Engine/)).toBeInTheDocument();
-      expect(
-        screen.getByText(/ASS subtitle compilation, font styling presets, and word-level karaoke animations activate in Phase 18\./)
-      ).toBeInTheDocument();
+      expect(screen.getByText("Subtitle Styling & Presets")).toBeInTheDocument();
+      expect(screen.getByTestId("active-preset-badge")).toBeInTheDocument();
     });
   });
 });

@@ -2,6 +2,7 @@ import * as React from "react";
 import { cn } from "../../lib/utils";
 
 export interface SliderProps {
+  id?: string;
   value: number;
   min?: number;
   max?: number;
@@ -12,11 +13,13 @@ export interface SliderProps {
   showValue?: boolean;
   valueSuffix?: string;
   label?: string;
+  "data-testid"?: string;
 }
 
 export const Slider = React.forwardRef<HTMLInputElement, SliderProps>(
   (
     {
+      id,
       value,
       min = 0,
       max = 100,
@@ -27,6 +30,7 @@ export const Slider = React.forwardRef<HTMLInputElement, SliderProps>(
       showValue = false,
       valueSuffix = "",
       label,
+      "data-testid": dataTestId,
     },
     ref
   ) => {
@@ -48,6 +52,8 @@ export const Slider = React.forwardRef<HTMLInputElement, SliderProps>(
         <div className="relative flex items-center select-none touch-none w-full h-5">
           <input
             ref={ref}
+            id={id}
+            data-testid={dataTestId}
             type="range"
             min={min}
             max={max}

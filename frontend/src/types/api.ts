@@ -500,3 +500,61 @@ export interface UploadOptions {
   signal?: AbortSignal;
 }
 
+export interface SubtitlePreset {
+  id: string;
+  name: string;
+  description: string;
+  font_family: string;
+  font_size: number;
+  is_bold: boolean;
+  is_italic: boolean;
+  primary_color: string;
+  primary_color_hex: string;
+  secondary_color: string;
+  secondary_color_hex: string;
+  outline_color: string;
+  outline_color_hex: string;
+  back_color: string;
+  back_color_hex: string;
+  outline_width: number;
+  shadow_depth: number;
+  alignment: number;
+  margin_l: number;
+  margin_r: number;
+  margin_v: number;
+  spacing: number;
+  border_style: number;
+  karaoke_mode: "none" | "k" | "kf";
+}
+
+export interface FontMetadata {
+  family: string;
+  is_available: boolean;
+  category: "system" | "user" | "curated" | string;
+}
+
+export interface FontValidationResult {
+  font_family: string;
+  is_available: boolean;
+  resolved_font: string;
+  is_fallback: boolean;
+  fallback_chain: string[];
+}
+
+export interface SubtitleStyleConfig {
+  clip_id: string;
+  track_id: string;
+  preset_name: string;
+  custom_style_overrides: Record<string, unknown> | null;
+  resolved_style: SubtitlePreset;
+  resolved_font: string;
+  is_font_fallback: boolean;
+}
+
+export interface SubtitleStyleUpdateRequest {
+  preset_name?: string;
+  custom_style_overrides?: Record<string, unknown>;
+  recompile?: boolean;
+}
+
+
