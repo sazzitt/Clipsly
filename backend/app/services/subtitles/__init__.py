@@ -2,6 +2,15 @@ from backend.app.services.subtitles.ass_escape import (
     sanitize_ass_text,
     sanitize_word_token,
 )
+from backend.app.services.subtitles.event_service import (
+    batch_update_subtitle_events,
+    create_subtitle_event,
+    delete_subtitle_event,
+    interpolate_words_for_text,
+    merge_subtitle_events,
+    split_subtitle_event,
+    update_subtitle_event,
+)
 from backend.app.services.subtitles.ass_generator import (
     AssDocumentError,
     format_karaoke_dialogue_text,
@@ -38,9 +47,24 @@ from backend.app.services.subtitles.presets import (
 from backend.app.services.subtitles.schemas import (
     CaptionEventData,
     NormalizedWord,
+    SubtitleEventBatchItem,
+    SubtitleEventCreateRequest,
     SubtitleEventResponse,
+    SubtitleEventsBatchUpdateRequest,
+    SubtitleEventsMergeRequest,
+    SubtitleEventSplitRequest,
+    SubtitleEventUpdateRequest,
     SubtitleGenerateRequest,
     SubtitleTrackResponse,
+)
+from backend.app.services.subtitles.event_service import (
+    batch_update_subtitle_events,
+    create_subtitle_event,
+    delete_subtitle_event,
+    interpolate_words_for_text,
+    merge_subtitle_events,
+    split_subtitle_event,
+    update_subtitle_event,
 )
 from backend.app.services.subtitles.style_validator import (
     SubtitleStyleOverrideSchema,
@@ -116,4 +140,17 @@ __all__ = [
     "validate_custom_overrides",
     "web_hex_to_ass_color",
     "ass_to_web_hex_color",
+    "SubtitleEventCreateRequest",
+    "SubtitleEventUpdateRequest",
+    "SubtitleEventSplitRequest",
+    "SubtitleEventsMergeRequest",
+    "SubtitleEventBatchItem",
+    "SubtitleEventsBatchUpdateRequest",
+    "interpolate_words_for_text",
+    "update_subtitle_event",
+    "create_subtitle_event",
+    "delete_subtitle_event",
+    "split_subtitle_event",
+    "merge_subtitle_events",
+    "batch_update_subtitle_events",
 ]

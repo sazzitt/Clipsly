@@ -30,6 +30,12 @@ import {
   SubtitlePreset,
   SubtitleStyleConfig,
   SubtitleStyleUpdateRequest,
+  SubtitleTrack,
+  SubtitleEventCreateRequest,
+  SubtitleEventUpdateRequest,
+  SubtitleEventSplitRequest,
+  SubtitleEventsMergeRequest,
+  SubtitleEventsBatchUpdateRequest,
   SystemHardwareTelemetry,
   SystemHealth,
   Transcript,
@@ -461,6 +467,79 @@ export const api = {
         signal,
       }),
     getAssUrl: (clipId: string) => `${API_BASE_URL}/clips/${encodeURIComponent(clipId)}/subtitles.ass`,
+    getTrack: (clipId: string, signal?: AbortSignal) =>
+      request<SubtitleTrack>(`/clips/${encodeURIComponent(clipId)}/subtitles`, {
+        method: "GET",
+        signal,
+      }),
+    generateTrack: (
+      clipId: string,
+      payload: { preset_name?: string; max_words_per_line?: number },
+      signal?: AbortSignal
+    ) =>
+      request<SubtitleTrack>(`/clips/${encodeURIComponent(clipId)}/subtitles/generate`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    createEvent: (clipId: string, payload: SubtitleEventCreateRequest, signal?: AbortSignal) =>
+      request<SubtitleTrack>(`/clips/${encodeURIComponent(clipId)}/subtitles/events`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    updateEvent: (
+      clipId: string,
+      eventId: string,
+      payload: SubtitleEventUpdateRequest,
+      signal?: AbortSignal
+    ) =>
+      request<SubtitleTrack>(
+        `/clips/${encodeURIComponent(clipId)}/subtitles/events/${encodeURIComponent(eventId)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(payload),
+          signal,
+        }
+      ),
+    deleteEvent: (clipId: string, eventId: string, signal?: AbortSignal) =>
+      request<SubtitleTrack>(
+        `/clips/${encodeURIComponent(clipId)}/subtitles/events/${encodeURIComponent(eventId)}`,
+        {
+          method: "DELETE",
+          signal,
+        }
+      ),
+    splitEvent: (
+      clipId: string,
+      eventId: string,
+      payload: SubtitleEventSplitRequest,
+      signal?: AbortSignal
+    ) =>
+      request<SubtitleTrack>(
+        `/clips/${encodeURIComponent(clipId)}/subtitles/events/${encodeURIComponent(eventId)}/split`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+          signal,
+        }
+      ),
+    mergeEvents: (clipId: string, payload: SubtitleEventsMergeRequest, signal?: AbortSignal) =>
+      request<SubtitleTrack>(`/clips/${encodeURIComponent(clipId)}/subtitles/events/merge`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    batchUpdateEvents: (
+      clipId: string,
+      payload: SubtitleEventsBatchUpdateRequest,
+      signal?: AbortSignal
+    ) =>
+      request<SubtitleTrack>(`/clips/${encodeURIComponent(clipId)}/subtitles/events/batch`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+        signal,
+      }),
   },
 
   exports: {

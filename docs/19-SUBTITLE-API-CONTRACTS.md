@@ -428,7 +428,92 @@ Clears custom style overrides on the active subtitle track, restoring preset def
 
 ---
 
-### 3.7 `DELETE /api/v1/clips/{clip_id}/subtitles`
+### 3.13 `POST /api/v1/clips/{clip_id}/subtitles/events`
+Creates a new subtitle event in the clip's active track, distributes word timestamps, re-indexes sequence ordering, and atomically recompiles the ASS document.
+
+- **Request Body:**
+  ```json
+  {
+    "start_ms": 1000,
+    "end_ms": 3500,
+    "text": "New caption line",
+    "style_name": "Default"
+  }
+  ```
+- **Validation:** $0 \le \text{start\_ms} < \text{end\_ms} \le \text{clip.duration\_ms}$, $\text{duration} \ge 50\text{ms}$. Non-empty text.
+- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+
+---
+
+### 3.14 `PUT /api/v1/clips/{clip_id}/subtitles/events/{event_id}`
+Updates the text, start time, end time, and/or word breakdown for an existing subtitle event, and atomically recompiles the ASS document.
+
+- **Request Body:**
+  ```json
+  {
+    "text": "Updated caption text",
+    "start_ms": 1200,
+    "end_ms": 3800
+  }
+  ```
+- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+
+---
+
+### 3.15 `DELETE /api/v1/clips/{clip_id}/subtitles/events/{event_id}`
+Deletes an event from the active subtitle track, deterministically re-indexes the remaining events ($0, 1, 2, ...$), and atomically recompiles the ASS document.
+
+- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+
+---
+
+### 3.16 `POST /api/v1/clips/{clip_id}/subtitles/events/{event_id}/split`
+Splits an existing event into two consecutive events at the specified split timestamp, proportionally splitting or interpolating word timings, and atomically recompiles the ASS document.
+
+- **Request Body:**
+  ```json
+  {
+    "split_ms": 2500,
+    "first_part_text": "First part of line",
+    "second_part_text": "second part"
+  }
+  ```
+- **Validation:** $\text{event.start\_ms} + 50 \le \text{split\_ms} \le \text{event.end\_ms} - 50$.
+- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+
+---
+
+### 3.17 `POST /api/v1/clips/{clip_id}/subtitles/events/merge`
+Merges two or more consecutive, adjacent subtitle events into a single consolidated event, concatenating text and preserving word timing arrays, and atomically recompiles the ASS document.
+
+- **Request Body:**
+  ```json
+  {
+    "event_ids": ["ev-id-1", "ev-id-2"]
+  }
+  ```
+- **Validation:** All specified events must exist in the active track and must be strictly adjacent in sequence.
+- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+
+---
+
+### 3.18 `PUT /api/v1/clips/{clip_id}/subtitles/events/batch`
+Atomically updates timings or texts for multiple events within a single database transaction, re-indexes, and atomically recompiles the ASS document.
+
+- **Request Body:**
+  ```json
+  {
+    "events": [
+      { "id": "ev-1", "start_ms": 500, "end_ms": 2500, "text": "Batch text 1" },
+      { "id": "ev-2", "start_ms": 2600, "end_ms": 5000, "text": "Batch text 2" }
+    ]
+  }
+  ```
+- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+
+---
+
+### 3.19 `DELETE /api/v1/clips/{clip_id}/subtitles`
 Deletes the custom subtitle track and events for a clip, and removes the `.ass` file from `storage/subtitles/`.
 
 - **Response Status:** `204 No Content`

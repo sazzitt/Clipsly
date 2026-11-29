@@ -557,4 +557,77 @@ export interface SubtitleStyleUpdateRequest {
   recompile?: boolean;
 }
 
+export interface SubtitleWord {
+  text: string;
+  start_ms: number;
+  end_ms: number;
+  confidence?: number;
+}
+
+export interface SubtitleEvent {
+  id: string;
+  sequence_index: number;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  words: SubtitleWord[];
+  style_name: string;
+  is_modified: boolean;
+}
+
+export interface SubtitleTrack {
+  id: string;
+  clip_id: string;
+  transcript_id?: string | null;
+  preset_name: string;
+  is_enabled: boolean;
+  is_active: boolean;
+  language: string;
+  ass_file_path?: string | null;
+  compile_status: string;
+  custom_style_overrides?: Record<string, unknown> | null;
+  event_count: number;
+  events: SubtitleEvent[];
+  created_at: string;
+  updated_at?: string | null;
+}
+
+export interface SubtitleEventCreateRequest {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  style_name?: string;
+  words?: SubtitleWord[];
+}
+
+export interface SubtitleEventUpdateRequest {
+  text?: string;
+  start_ms?: number;
+  end_ms?: number;
+  style_name?: string;
+  words?: SubtitleWord[];
+}
+
+export interface SubtitleEventSplitRequest {
+  split_ms: number;
+  first_part_text?: string;
+  second_part_text?: string;
+}
+
+export interface SubtitleEventsMergeRequest {
+  event_ids: string[];
+}
+
+export interface SubtitleEventBatchItem {
+  id: string;
+  start_ms?: number;
+  end_ms?: number;
+  text?: string;
+}
+
+export interface SubtitleEventsBatchUpdateRequest {
+  events: SubtitleEventBatchItem[];
+}
+
+
 

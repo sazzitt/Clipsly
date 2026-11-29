@@ -242,3 +242,79 @@ Short-form platforms overlay interactive UI elements on vertical 1080x1920 video
 - **Context:** Users need fast subtitle editing in Studio, while FFmpeg requires physical files on disk for video burning.
 - **Decision:** Persist structured subtitle events in the database (`subtitle_tracks` and `subtitle_events`), and compile on-demand to physical `.ass` files in `storage/subtitles/{clip_id}.ass`.
 - **Rationale:** Storing events in SQLite allows word-level corrections and style updates without re-parsing raw text, while generating `.ass` files gives FFmpeg clean disk assets.
+
+---
+
+## 9. Interactive Subtitle Timeline & Live Preview Workstation (Phase 18.5)
+
+### 9.1 Workstation Architecture
+
+Phase 18.5 transforms Clipsly Studio into an interactive video caption workstation:
+
+1. **Synchronized 9:16 Video Player & Live DOM Overlay:**
+   - Mounts `SubtitleLiveOverlay` directly over the HTML5 `<video>` canvas.
+   - Calculates canvas scale relative to reference $1080 \times 1920$ resolution: $\text{scale} = \text{width} / 1080$.
+   - Computes live word-level karaoke styles:
+     - `kf`: Smooth linear gradient sweep across active word based on timestamp progress.
+     - `k`: Instant step highlight when playhead reaches word boundary.
+     - `none`: Static text with primary typography.
+   - Real-time text-shadow computation mirroring libass border and shadow offsets.
+
+2. **Interactive Subtitle Timeline (`SubtitleTimeline`):**
+   - Centisecond-accurate horizontal timeline with dynamic ruler tick marks (1s/2s/5s).
+   - Event blocks displaying sequence index, duration, text, and active pulsing indicator.
+   - Zoom controls ($100\%$ to $600\%$).
+   - Drag-to-shift event intervals and left/right resize handles with minimum duration validation ($\ge 50\text{ms}$).
+   - Red playhead marker tracking `video.currentTime * 1000`.
+   - "Split at Playhead" action available when playhead intersects selected event.
+
+3. **Dedicated Subtitle Event Editor (`SubtitleEventEditor`):**
+   - Precise millisecond start/end editing with "Set @ Playhead" shortcuts.
+   - Direct caption text modification and character counter.
+   - Word breakdown chips showing individual word boundaries and durations.
+   - Split, merge adjacent, insert next, and delete actions.
+   - Bounded in-memory undo/redo stack (30 snapshots) supporting `Ctrl+Z` and `Ctrl+Y`.
+
+4. **Transactional Backend Event Service (`event_service.py`):**
+   - Strict database constraints: $0 \le \text{start\_ms} < \text{end\_ms} \le \text{clip.duration\_ms}$.
+   - Automatic word timing distribution and length-weighted interpolation for modified text.
+   - Sequential re-indexing on every mutation.
+   - Atomic ASS document re-compilation and storage write.
+   - Guaranteed transcript immutability: source transcripts and segments remain strictly read-only.
+
+
+---
+
+## 9. Interactive Subtitle Workstation & Live Preview (Phase 18.5)
+
+### 9.1 Workstation Architecture
+
+Phase 18.5 transforms the Clipsly Studio into an interactive editing workstation consisting of three tightly coupled components:
+
+1. **DOM-Based Live Preview Overlay (`SubtitleLiveOverlay.tsx`):**
+   - Positioned directly over the 9:16 HTML5 preview player.
+   - Proportional scale factor $S = \text{containerWidth} / 1080$ applies typography matching the target 1080x1920 video canvas.
+   - Synchronized to video `currentTimeMs` via HTML5 media `timeupdate` and `seeked` events.
+   - Supported Karaoke rendering modes:
+     - `none`: Static text styled with preset primary color and outline.
+     - `k`: Instant step highlight when `currentTimeMs >= word.start_ms`.
+     - `kf`: Smooth progressive sweep rendering via CSS `-webkit-background-clip: text` with dynamic linear gradient fill based on active word elapsed duration.
+
+2. **Interactive Subtitle Timeline (`SubtitleTimeline.tsx`):**
+   - Horizontal time ruler with second/fraction ticks and zoom controls ($100\%$ to $600\%$).
+   - Synchronized playhead line with click-to-seek and scrub interaction.
+   - Draggable event blocks supporting whole-block movement and left/right boundary resizing.
+   - Collision protection and minimum duration enforcement ($\ge 50\text{ms}$).
+   - Split at playhead trigger.
+
+3. **Subtitle Event Editor (`SubtitleEventEditor.tsx`):**
+   - Direct text editing with real-time word re-interpolation.
+   - Precise millisecond start and end timecode controls with "Set @ Playhead" quick shortcuts.
+   - Action controls: Split event, Merge with next adjacent event, Insert next, and Delete.
+   - Bounded undo/redo history stack ($N \le 30$ states).
+   - Batch persistence to backend REST API with atomic ASS compilation.
+
+### 9.2 Data Integrity and Immutability Guarantee
+
+Editing subtitle events or re-timing captions **strictly never modifies** the original `transcripts` or `transcript_segments` records. The underlying speech-to-text transcript remains immutable, ensuring consistent source-of-truth preservation across multiple clip iterations.
+

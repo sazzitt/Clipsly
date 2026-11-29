@@ -1,0 +1,430 @@
+import React, { useState, useEffect } from "react";
+import {
+  Undo2,
+  Redo2,
+  Trash2,
+  Scissors,
+  GitMerge,
+  Plus,
+  Save,
+  Clock,
+  Type,
+  Layers,
+  AlertCircle,
+  Loader2,
+  Check,
+} from "lucide-react";
+import { SubtitleEvent } from "../../../types/api";
+import { Button } from "../../../components/ui/button";
+import { Textarea } from "../../../components/ui/textarea";
+import { Input } from "../../../components/ui/input";
+import { Badge } from "../../../components/ui/badge";
+
+export interface SubtitleEventEditorProps {
+  selectedEvent: SubtitleEvent | null;
+  clipDurationMs: number;
+  currentTimeMs: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onUpdateText: (eventId: string, text: string) => void;
+  onUpdateTiming: (eventId: string, startMs: number, endMs: number) => void;
+  onSplitEvent: (eventId: string, splitMs: number) => void;
+  onMergeWithNext: (eventId: string) => void;
+  onDeleteEvent: (eventId: string) => void;
+  onCreateEvent: (startMs: number, endMs: number, text: string) => void;
+  onSave: () => void;
+  hasUnsavedChanges: boolean;
+  isSaving: boolean;
+  nextEventExists: boolean;
+}
+
+function msToSeconds(ms: number): string {
+  return (Math.max(0, ms) / 1000).toFixed(2);
+}
+
+export const SubtitleEventEditor: React.FC<SubtitleEventEditorProps> = ({
+  selectedEvent,
+  clipDurationMs,
+  currentTimeMs,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onUpdateText,
+  onUpdateTiming,
+  onSplitEvent,
+  onMergeWithNext,
+  onDeleteEvent,
+  onCreateEvent,
+  onSave,
+  hasUnsavedChanges,
+  isSaving,
+  nextEventExists,
+}) => {
+  const [localText, setLocalText] = useState<string>("");
+  const [localStartMs, setLocalStartMs] = useState<number>(0);
+  const [localEndMs, setLocalEndMs] = useState<number>(0);
+  const [timingError, setTimingError] = useState<string | null>(null);
+
+  // Sync state when selectedEvent changes
+  useEffect(() => {
+    if (selectedEvent) {
+      setLocalText(selectedEvent.text);
+      setLocalStartMs(selectedEvent.start_ms);
+      setLocalEndMs(selectedEvent.end_ms);
+      setTimingError(null);
+    }
+  }, [selectedEvent]);
+
+  // Handle text changes
+  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const val = e.target.value;
+    setLocalText(val);
+    if (selectedEvent) {
+      onUpdateText(selectedEvent.id, val);
+    }
+  };
+
+  // Handle timing input changes
+  const handleStartMsChange = (valStr: string) => {
+    const val = parseInt(valStr, 10);
+    if (isNaN(val)) return;
+    setLocalStartMs(val);
+    validateAndApplyTiming(val, localEndMs);
+  };
+
+  const handleEndMsChange = (valStr: string) => {
+    const val = parseInt(valStr, 10);
+    if (isNaN(val)) return;
+    setLocalEndMs(val);
+    validateAndApplyTiming(localStartMs, val);
+  };
+
+  const validateAndApplyTiming = (start: number, end: number) => {
+    if (start < 0) {
+      setTimingError("Start time cannot be negative.");
+      return;
+    }
+    if (end <= start) {
+      setTimingError("End time must be greater than start time.");
+      return;
+    }
+    if (end - start < 50) {
+      setTimingError("Duration must be at least 50 milliseconds.");
+      return;
+    }
+    if (clipDurationMs && end > clipDurationMs) {
+      setTimingError("End time exceeds clip duration.");
+      return;
+    }
+
+    setTimingError(null);
+    if (selectedEvent) {
+      onUpdateTiming(selectedEvent.id, start, end);
+    }
+  };
+
+  // Set start to playhead
+  const handleSetStartToPlayhead = () => {
+    const newStart = Math.min(localEndMs - 50, currentTimeMs);
+    setLocalStartMs(newStart);
+    validateAndApplyTiming(newStart, localEndMs);
+  };
+
+  // Set end to playhead
+  const handleSetEndToPlayhead = () => {
+    const newEnd = Math.max(localStartMs + 50, currentTimeMs);
+    setLocalEndMs(newEnd);
+    validateAndApplyTiming(localStartMs, newEnd);
+  };
+
+  // Split event at playhead or midpoint
+  const handleSplit = () => {
+    if (!selectedEvent) return;
+    const isInside =
+      currentTimeMs > selectedEvent.start_ms + 50 &&
+      currentTimeMs < selectedEvent.end_ms - 50;
+    const splitPoint = isInside
+      ? currentTimeMs
+      : Math.round((selectedEvent.start_ms + selectedEvent.end_ms) / 2);
+    onSplitEvent(selectedEvent.id, splitPoint);
+  };
+
+  // Create subtitle at current playhead
+  const handleCreateAtPlayhead = () => {
+    const start = currentTimeMs;
+    const end = Math.min(clipDurationMs || start + 3000, start + 3000);
+    onCreateEvent(start, end, "New subtitle caption");
+  };
+
+  if (!selectedEvent) {
+    return (
+      <div
+        className="w-full rounded-xl border border-border bg-card/60 p-6 flex flex-col items-center justify-center text-center space-y-4 min-h-[300px]"
+        data-testid="subtitle-event-editor-empty"
+      >
+        <div className="p-3 rounded-full bg-secondary text-muted-foreground">
+          <Layers className="h-6 w-6" />
+        </div>
+        <div className="space-y-1">
+          <h4 className="text-sm font-semibold text-foreground">
+            No Subtitle Event Selected
+          </h4>
+          <p className="text-xs text-muted-foreground max-w-xs">
+            Click on any subtitle block on the timeline below to edit its text,
+            timing, split, or merge.
+          </p>
+        </div>
+
+        <Button
+          onClick={handleCreateAtPlayhead}
+          size="sm"
+          className="gap-1.5 text-xs bg-primary text-primary-foreground"
+          data-testid="add-subtitle-at-playhead"
+        >
+          <Plus className="h-3.5 w-3.5" />
+          <span>Add Subtitle at Playhead ({msToSeconds(currentTimeMs)}s)</span>
+        </Button>
+      </div>
+    );
+  }
+
+  const durationMs = localEndMs - localStartMs;
+
+  return (
+    <div
+      className="w-full rounded-xl border border-border bg-card/80 p-4 space-y-4 shadow-sm"
+      data-testid="subtitle-event-editor"
+    >
+      {/* Header & Undo/Redo/Save Toolbar */}
+      <div className="flex items-center justify-between pb-3 border-b border-border/60">
+        <div className="flex items-center gap-2">
+          <Badge variant="default" className="text-xs font-mono">
+            #{selectedEvent.sequence_index + 1}
+          </Badge>
+          <span className="text-xs text-muted-foreground font-mono">
+            {(durationMs / 1000).toFixed(2)}s ({durationMs}ms)
+          </span>
+          {hasUnsavedChanges && (
+            <Badge
+              variant="outline"
+              className="text-[10px] text-amber-400 border-amber-500/40"
+            >
+              Unsaved
+            </Badge>
+          )}
+        </div>
+
+        <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onUndo}
+            disabled={!canUndo}
+            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+            title="Undo (Ctrl+Z)"
+            data-testid="editor-undo-btn"
+          >
+            <Undo2 className="h-3.5 w-3.5" />
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={onRedo}
+            disabled={!canRedo}
+            className="h-7 w-7 text-muted-foreground hover:text-foreground"
+            title="Redo (Ctrl+Y)"
+            data-testid="editor-redo-btn"
+          >
+            <Redo2 className="h-3.5 w-3.5" />
+          </Button>
+
+          <Button
+            size="sm"
+            onClick={onSave}
+            disabled={isSaving || !hasUnsavedChanges}
+            className="h-7 px-2.5 text-xs gap-1 ml-1"
+            data-testid="editor-save-btn"
+          >
+            {isSaving ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : hasUnsavedChanges ? (
+              <Save className="h-3.5 w-3.5" />
+            ) : (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            )}
+            <span>{isSaving ? "Saving..." : "Save"}</span>
+          </Button>
+        </div>
+      </div>
+
+      {/* Subtitle Text Area */}
+      <div className="space-y-1.5">
+        <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <label className="font-semibold flex items-center gap-1.5 text-foreground">
+            <Type className="h-3.5 w-3.5 text-primary" />
+            <span>Subtitle Text</span>
+          </label>
+          <span className="text-[11px] font-mono">{localText.length} chars</span>
+        </div>
+        <Textarea
+          value={localText}
+          onChange={handleTextChange}
+          placeholder="Enter subtitle caption text..."
+          className="min-h-[72px] text-sm resize-none"
+          data-testid="subtitle-text-input"
+        />
+      </div>
+
+      {/* Timestamp Inputs */}
+      <div className="grid grid-cols-2 gap-3">
+        {/* Start Time */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span className="font-mono">Start ({msToSeconds(localStartMs)}s)</span>
+            <button
+              type="button"
+              onClick={handleSetStartToPlayhead}
+              className="text-primary hover:underline text-[10px]"
+              title="Set to playhead position"
+            >
+              Set @ Playhead
+            </button>
+          </div>
+          <div className="relative">
+            <Input
+              type="number"
+              value={localStartMs}
+              onChange={(e) => handleStartMsChange(e.target.value)}
+              step="50"
+              className="h-8 text-xs font-mono pr-8"
+              data-testid="subtitle-start-input"
+            />
+            <span className="absolute right-2 top-2 text-[10px] text-muted-foreground font-mono">
+              ms
+            </span>
+          </div>
+        </div>
+
+        {/* End Time */}
+        <div className="space-y-1">
+          <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <span className="font-mono">End ({msToSeconds(localEndMs)}s)</span>
+            <button
+              type="button"
+              onClick={handleSetEndToPlayhead}
+              className="text-primary hover:underline text-[10px]"
+              title="Set to playhead position"
+            >
+              Set @ Playhead
+            </button>
+          </div>
+          <div className="relative">
+            <Input
+              type="number"
+              value={localEndMs}
+              onChange={(e) => handleEndMsChange(e.target.value)}
+              step="50"
+              className="h-8 text-xs font-mono pr-8"
+              data-testid="subtitle-end-input"
+            />
+            <span className="absolute right-2 top-2 text-[10px] text-muted-foreground font-mono">
+              ms
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {timingError && (
+        <div className="flex items-center gap-1.5 text-xs text-rose-400 bg-rose-500/10 p-2 rounded-md border border-rose-500/20">
+          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+          <span>{timingError}</span>
+        </div>
+      )}
+
+      {/* Word Timings Preview Chips (if word-level breakdown available) */}
+      {selectedEvent.words && selectedEvent.words.length > 0 && (
+        <div className="space-y-1.5 pt-1">
+          <span className="text-[11px] text-muted-foreground font-medium flex items-center gap-1">
+            <Clock className="h-3 w-3" />
+            <span>Word Karaoke Breakdown ({selectedEvent.words.length} words)</span>
+          </span>
+          <div className="flex flex-wrap gap-1 max-h-24 overflow-y-auto p-1.5 rounded-md bg-secondary/30 border border-border/40">
+            {selectedEvent.words.map((w, idx) => (
+              <Badge
+                key={`${w.text}-${idx}`}
+                variant="outline"
+                className="text-[10px] px-1.5 py-0.5 font-normal bg-background/50 flex gap-1"
+              >
+                <span className="font-semibold text-foreground">{w.text}</span>
+                <span className="text-[9px] font-mono text-zinc-400">
+                  {((w.end_ms - w.start_ms) / 1000).toFixed(2)}s
+                </span>
+              </Badge>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Action Buttons Toolbar */}
+      <div className="pt-2 border-t border-border/60 flex flex-wrap items-center gap-2 justify-between">
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleSplit}
+            className="h-7 text-xs gap-1"
+            title="Split event at current playhead or midpoint"
+            data-testid="editor-split-btn"
+          >
+            <Scissors className="h-3 w-3 text-primary" />
+            <span>Split</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => onMergeWithNext(selectedEvent.id)}
+            disabled={!nextEventExists}
+            className="h-7 text-xs gap-1"
+            title="Merge with next adjacent subtitle event"
+            data-testid="editor-merge-btn"
+          >
+            <GitMerge className="h-3 w-3 text-violet-400" />
+            <span>Merge Next</span>
+          </Button>
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => {
+              const start = selectedEvent.end_ms + 100;
+              const end = Math.min(clipDurationMs, start + 2500);
+              onCreateEvent(start, end, "New subtitle");
+            }}
+            className="h-7 text-xs gap-1"
+            title="Insert a new subtitle event immediately following this one"
+          >
+            <Plus className="h-3 w-3" />
+            <span>Insert Next</span>
+          </Button>
+        </div>
+
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => onDeleteEvent(selectedEvent.id)}
+          className="h-7 text-xs gap-1 text-destructive hover:bg-destructive/10 hover:text-destructive"
+          title="Delete this subtitle event"
+          data-testid="editor-delete-btn"
+        >
+          <Trash2 className="h-3 w-3" />
+          <span>Delete</span>
+        </Button>
+      </div>
+    </div>
+  );
+};

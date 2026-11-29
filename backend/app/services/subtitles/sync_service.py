@@ -284,6 +284,7 @@ async def get_active_subtitle_track_for_clip(
         select(SubtitleTrack)
         .options(selectinload(SubtitleTrack.events))
         .where(SubtitleTrack.clip_id == clip_id, SubtitleTrack.is_active == True)
+        .execution_options(populate_existing=True)
     )
     res = await session.execute(stmt)
     return res.scalar_one_or_none()
@@ -304,5 +305,6 @@ async def compile_and_save_ass_for_clip(
     track.ass_file_path = str(ass_path)
     track.compile_status = "COMPILED"
     await session.commit()
+    await session.refresh(track)
 
     return track, ass_doc

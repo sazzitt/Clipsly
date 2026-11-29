@@ -1,0 +1,374 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import {
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Scissors,
+  Clock,
+  Sparkles,
+} from "lucide-react";
+import { SubtitleEvent } from "../../../types/api";
+import { Button } from "../../../components/ui/button";
+
+export interface SubtitleTimelineProps {
+  clipDurationMs: number;
+  currentTimeMs: number;
+  events: SubtitleEvent[];
+  selectedEventId: string | null;
+  onSelectEvent: (eventId: string | null) => void;
+  onSeek: (timeMs: number) => void;
+  onUpdateEventTiming: (eventId: string, startMs: number, endMs: number) => void;
+  onSplitAtPlayhead?: (eventId: string, splitMs: number) => void;
+}
+
+function formatTimecode(ms: number): string {
+  const totalSeconds = Math.max(0, ms) / 1000;
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = (totalSeconds % 60).toFixed(2);
+  const paddedSecs = (totalSeconds % 60) < 10 ? `0${secs}` : secs;
+  return `${mins}:${paddedSecs}`;
+}
+
+export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
+  clipDurationMs,
+  currentTimeMs,
+  events,
+  selectedEventId,
+  onSelectEvent,
+  onSeek,
+  onUpdateEventTiming,
+  onSplitAtPlayhead,
+}) => {
+  const [zoomPercent, setZoomPercent] = useState<number>(100);
+  const trackRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  // Dragging state
+  const draggingRef = useRef<{
+    type: "move" | "resize-left" | "resize-right" | "scrub";
+    eventId?: string;
+    initialMouseX: number;
+    initialStartMs: number;
+    initialEndMs: number;
+  } | null>(null);
+
+  // Zoom controls
+  const handleZoomIn = () => setZoomPercent((prev) => Math.min(600, prev + 50));
+  const handleZoomOut = () => setZoomPercent((prev) => Math.max(100, prev - 50));
+  const handleZoomReset = () => setZoomPercent(100);
+
+  // Convert mouse X position inside track to milliseconds
+  const getMsFromClientX = useCallback(
+    (clientX: number): number => {
+      if (!trackRef.current) return 0;
+      const rect = trackRef.current.getBoundingClientRect();
+      const relativeX = Math.max(0, Math.min(rect.width, clientX - rect.left));
+      const ratio = relativeX / rect.width;
+      return Math.round(ratio * clipDurationMs);
+    },
+    [clipDurationMs]
+  );
+
+  // Scrub timeline on ruler/track click
+  const handleTrackMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    // Only handle if clicking empty track or ruler
+    if ((e.target as HTMLElement).closest("[data-event-block]")) return;
+    const ms = getMsFromClientX(e.clientX);
+    onSeek(ms);
+
+    draggingRef.current = {
+      type: "scrub",
+      initialMouseX: e.clientX,
+      initialStartMs: ms,
+      initialEndMs: ms,
+    };
+  };
+
+  // Drag start on event block
+  const handleEventMouseDown = (
+    e: React.MouseEvent,
+    event: SubtitleEvent,
+    type: "move" | "resize-left" | "resize-right"
+  ) => {
+    e.stopPropagation();
+    onSelectEvent(event.id);
+
+    draggingRef.current = {
+      type,
+      eventId: event.id,
+      initialMouseX: e.clientX,
+      initialStartMs: event.start_ms,
+      initialEndMs: event.end_ms,
+    };
+  };
+
+  // Global mousemove and mouseup listeners for drag interactions
+  useEffect(() => {
+    const handleMouseMove = (e: MouseEvent) => {
+      if (!draggingRef.current || !trackRef.current) return;
+      const { type, eventId, initialMouseX, initialStartMs, initialEndMs } =
+        draggingRef.current;
+
+      const trackWidth = trackRef.current.getBoundingClientRect().width;
+      const deltaX = e.clientX - initialMouseX;
+      const deltaMs = Math.round((deltaX / trackWidth) * clipDurationMs);
+
+      if (type === "scrub") {
+        const ms = getMsFromClientX(e.clientX);
+        onSeek(ms);
+      } else if (type === "move" && eventId) {
+        const duration = initialEndMs - initialStartMs;
+        let newStart = initialStartMs + deltaMs;
+        let newEnd = newStart + duration;
+
+        if (newStart < 0) {
+          newStart = 0;
+          newEnd = duration;
+        }
+        if (newEnd > clipDurationMs) {
+          newEnd = clipDurationMs;
+          newStart = Math.max(0, newEnd - duration);
+        }
+
+        onUpdateEventTiming(eventId, newStart, newEnd);
+      } else if (type === "resize-left" && eventId) {
+        let newStart = initialStartMs + deltaMs;
+        newStart = Math.max(0, Math.min(initialEndMs - 50, newStart));
+        onUpdateEventTiming(eventId, newStart, initialEndMs);
+      } else if (type === "resize-right" && eventId) {
+        let newEnd = initialEndMs + deltaMs;
+        newEnd = Math.min(clipDurationMs, Math.max(initialStartMs + 50, newEnd));
+        onUpdateEventTiming(eventId, initialStartMs, newEnd);
+      }
+    };
+
+    const handleMouseUp = () => {
+      draggingRef.current = null;
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+    };
+  }, [clipDurationMs, getMsFromClientX, onSeek, onUpdateEventTiming]);
+
+  // Selected event covers current playhead?
+  const selectedEvent = events.find((e) => e.id === selectedEventId);
+  const canSplitAtPlayhead =
+    selectedEvent &&
+    currentTimeMs > selectedEvent.start_ms + 50 &&
+    currentTimeMs < selectedEvent.end_ms - 50;
+
+  // Ruler ticks (one major tick every 1s, or 5s depending on zoom)
+  const durationSec = Math.ceil(clipDurationMs / 1000);
+  const tickStepSec = zoomPercent >= 300 ? 1 : zoomPercent >= 150 ? 2 : 5;
+  const tickMarks: number[] = [];
+  for (let s = 0; s <= durationSec; s += tickStepSec) {
+    tickMarks.push(s);
+  }
+
+  const playheadPercent =
+    clipDurationMs > 0 ? (currentTimeMs / clipDurationMs) * 100 : 0;
+
+  return (
+    <div
+      className="w-full bg-zinc-950/90 border border-zinc-800 rounded-xl p-3 select-none flex flex-col gap-2.5 shadow-lg"
+      data-testid="subtitle-timeline"
+    >
+      {/* Top Toolbar */}
+      <div className="flex items-center justify-between px-1 text-xs">
+        {/* Playhead readout */}
+        <div className="flex items-center gap-2 font-mono text-zinc-300">
+          <Clock className="h-3.5 w-3.5 text-primary" />
+          <span className="font-semibold text-primary">
+            {formatTimecode(currentTimeMs)}
+          </span>
+          <span className="text-zinc-500">/</span>
+          <span className="text-zinc-400">{formatTimecode(clipDurationMs)}</span>
+          <span className="text-[10px] text-zinc-500 font-sans ml-1">
+            ({events.length} {events.length === 1 ? "event" : "events"})
+          </span>
+        </div>
+
+        {/* Action & Zoom controls */}
+        <div className="flex items-center gap-1.5">
+          {canSplitAtPlayhead && onSplitAtPlayhead && selectedEvent && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onSplitAtPlayhead(selectedEvent.id, currentTimeMs)}
+              className="h-7 px-2 text-[11px] gap-1 border-primary/40 text-primary hover:bg-primary/10"
+              title="Split selected subtitle at playhead"
+              data-testid="timeline-split-button"
+            >
+              <Scissors className="h-3 w-3" />
+              <span>Split at Playhead</span>
+            </Button>
+          )}
+
+          <div className="flex items-center border border-zinc-800 rounded-md bg-zinc-900/80 px-1 py-0.5">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleZoomOut}
+              disabled={zoomPercent <= 100}
+              className="h-6 w-6 text-zinc-400 hover:text-white"
+              title="Zoom out"
+              data-testid="timeline-zoom-out"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </Button>
+            <span className="px-1.5 text-[10px] font-mono text-zinc-400 min-w-[40px] text-center">
+              {zoomPercent}%
+            </span>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleZoomIn}
+              disabled={zoomPercent >= 600}
+              className="h-6 w-6 text-zinc-400 hover:text-white"
+              title="Zoom in"
+              data-testid="timeline-zoom-in"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </Button>
+            {zoomPercent !== 100 && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={handleZoomReset}
+                className="h-6 w-6 text-zinc-400 hover:text-white ml-0.5"
+                title="Reset zoom"
+              >
+                <RotateCcw className="h-3 w-3" />
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable Timeline Area */}
+      <div
+        ref={containerRef}
+        className="relative w-full overflow-x-auto overflow-y-hidden border border-zinc-800/80 rounded-lg bg-zinc-900/50"
+      >
+        <div
+          ref={trackRef}
+          onMouseDown={handleTrackMouseDown}
+          className="relative min-h-[110px] cursor-pointer"
+          style={{ width: `${zoomPercent}%` }}
+        >
+          {/* Time Ruler */}
+          <div className="h-6 border-b border-zinc-800 bg-zinc-900/90 relative flex items-center text-[10px] font-mono text-zinc-400 select-none">
+            {tickMarks.map((sec) => {
+              const tickMs = sec * 1000;
+              if (tickMs > clipDurationMs) return null;
+              const posPercent = (tickMs / clipDurationMs) * 100;
+              return (
+                <div
+                  key={sec}
+                  className="absolute top-0 bottom-0 flex flex-col items-center"
+                  style={{ left: `${posPercent}%` }}
+                >
+                  <div className="h-2 w-px bg-zinc-700" />
+                  <span className="text-[9px] -translate-x-1/2 leading-none mt-0.5">
+                    {sec}s
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Subtitle Event Blocks Track */}
+          <div className="relative h-[84px] p-1.5 flex items-center">
+            {events.map((ev, idx) => {
+              const leftPct = (ev.start_ms / clipDurationMs) * 100;
+              const widthPct = Math.max(
+                0.5,
+                ((ev.end_ms - ev.start_ms) / clipDurationMs) * 100
+              );
+
+              const isSelected = ev.id === selectedEventId;
+              const isActive =
+                currentTimeMs >= ev.start_ms && currentTimeMs <= ev.end_ms;
+
+              return (
+                <div
+                  key={ev.id}
+                  data-event-block
+                  data-testid={`timeline-event-${ev.id}`}
+                  onMouseDown={(e) => handleEventMouseDown(e, ev, "move")}
+                  className={`absolute top-2 bottom-2 rounded-md flex flex-col justify-between p-1.5 cursor-grab active:cursor-grabbing border transition-colors ${
+                    isSelected
+                      ? "bg-primary/25 border-primary shadow-md shadow-primary/20 z-10"
+                      : isActive
+                      ? "bg-violet-950/70 border-violet-500/80 text-zinc-200"
+                      : "bg-zinc-800/90 border-zinc-700 text-zinc-300 hover:border-zinc-500"
+                  }`}
+                  style={{
+                    left: `${leftPct}%`,
+                    width: `${widthPct}%`,
+                    minWidth: "32px",
+                  }}
+                >
+                  {/* Left Resize Handle */}
+                  <div
+                    onMouseDown={(e) => handleEventMouseDown(e, ev, "resize-left")}
+                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-primary/50 rounded-l flex items-center justify-center group"
+                    title="Drag to adjust start time"
+                    data-testid={`resize-left-${ev.id}`}
+                  >
+                    <div className="w-0.5 h-3 bg-zinc-500 group-hover:bg-primary rounded" />
+                  </div>
+
+                  {/* Block Content */}
+                  <div className="flex items-center justify-between text-[10px] font-mono leading-none pointer-events-none px-1">
+                    <span className="font-semibold text-primary flex items-center gap-0.5">
+                      #{idx + 1}
+                      {isActive && (
+                        <Sparkles className="h-2.5 w-2.5 text-amber-400 animate-pulse" />
+                      )}
+                    </span>
+                    <span className="text-zinc-400 text-[9px]">
+                      {((ev.end_ms - ev.start_ms) / 1000).toFixed(1)}s
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] font-medium leading-tight truncate px-1 pointer-events-none">
+                    {ev.text}
+                  </p>
+
+                  <div className="text-[9px] font-mono text-zinc-500 leading-none truncate px-1 pointer-events-none">
+                    {(ev.start_ms / 1000).toFixed(1)}s - {(ev.end_ms / 1000).toFixed(1)}s
+                  </div>
+
+                  {/* Right Resize Handle */}
+                  <div
+                    onMouseDown={(e) => handleEventMouseDown(e, ev, "resize-right")}
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-primary/50 rounded-r flex items-center justify-center group"
+                    title="Drag to adjust end time"
+                    data-testid={`resize-right-${ev.id}`}
+                  >
+                    <div className="w-0.5 h-3 bg-zinc-500 group-hover:bg-primary rounded" />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Red Playhead Line */}
+          <div
+            className="absolute top-0 bottom-0 w-0.5 bg-rose-500 pointer-events-none z-30 shadow-[0_0_8px_rgba(244,63,94,0.8)]"
+            style={{ left: `${playheadPercent}%` }}
+            data-testid="timeline-playhead"
+          >
+            {/* Playhead Handle Triangle */}
+            <div className="absolute -top-1 -left-[5px] w-0 h-0 border-x-[5px] border-x-transparent border-t-[7px] border-t-rose-500" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

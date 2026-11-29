@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, Link } from "react-router-dom";
 import {
   Scissors,
@@ -9,6 +9,10 @@ import {
   Loader2,
   StopCircle,
   FileVideo,
+  Play,
+  Pause,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { PageContainer } from "../../components/layout/PageContainer";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../../components/ui/card";
@@ -21,7 +25,13 @@ import { api, ClipslyApiError } from "../../services/api";
 import { useToast } from "../../hooks/useToast";
 import { Clip, ProcessingJob } from "../../types/api";
 import { GenerateClipModal } from "./components/GenerateClipModal";
-import { SubtitleStylingPanel } from "../subtitles";
+import {
+  SubtitleLiveOverlay,
+  SubtitleTimeline,
+  SubtitleEventEditor,
+  SubtitleStylingPanel,
+  useSubtitleWorkstation,
+} from "../subtitles";
 
 function formatBytes(bytes?: number | null): string {
   if (!bytes || bytes <= 0) return "N/A";
@@ -44,6 +54,22 @@ export const StudioPage: React.FC = () => {
   const [activeJob, setActiveJob] = useState<ProcessingJob | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
   const [showRegenerateModal, setShowRegenerateModal] = useState<boolean>(false);
+
+  // Video element & container refs
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const videoContainerRef = useRef<HTMLDivElement>(null);
+  const [isPlaying, setIsPlaying] = useState<boolean>(false);
+  const [isMuted, setIsMuted] = useState<boolean>(false);
+  const [containerDimensions, setContainerDimensions] = useState<{ width: number; height: number }>({
+    width: 340,
+    height: 604,
+  });
+
+  // Interactive Subtitle Workstation hook
+  const subtitles = useSubtitleWorkstation({
+    clipId: clipId || "",
+    clipDurationMs: clip?.duration_ms || 10000,
+  });
 
   const fetchClip = useCallback(async () => {
     if (!clipId) return;
@@ -98,8 +124,9 @@ export const StudioPage: React.FC = () => {
         if (updated.status === "COMPLETED") {
           toast({
             title: "Clip Generated",
-            description: "Vertical 9:16 clip is ready for preview.",
+            description: "Vertical 9:16 clip is ready for interactive preview.",
           });
+          subtitles.reloadTrack();
         } else if (updated.status === "FAILED") {
           toast({
             title: "Generation Failed",
@@ -120,7 +147,26 @@ export const StudioPage: React.FC = () => {
     }, 1500);
 
     return () => clearInterval(interval);
-  }, [clip, toast]);
+  }, [clip, toast, subtitles]);
+
+  // Measure video player container for exact 9:16 subtitle scaling
+  useEffect(() => {
+    const updateSize = () => {
+      if (videoContainerRef.current) {
+        const rect = videoContainerRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          setContainerDimensions({
+            width: Math.round(rect.width),
+            height: Math.round(rect.height),
+          });
+        }
+      }
+    };
+
+    updateSize();
+    window.addEventListener("resize", updateSize);
+    return () => window.removeEventListener("resize", updateSize);
+  }, [clip?.status]);
 
   // Cancel generation
   const handleCancelGeneration = async () => {
@@ -145,22 +191,140 @@ export const StudioPage: React.FC = () => {
     }
   };
 
+  // Video playback time update handler
+  const handleTimeUpdate = () => {
+    if (videoRef.current) {
+      const ms = Math.round(videoRef.current.currentTime * 1000);
+      subtitles.setCurrentTimeMs(ms);
+    }
+  };
+
+  // Seek handler from timeline or event editor
+  const handleSeek = (timeMs: number) => {
+    const clampedMs = Math.max(0, Math.min(clip?.duration_ms || timeMs, timeMs));
+    if (videoRef.current) {
+      videoRef.current.currentTime = clampedMs / 1000;
+    }
+    subtitles.setCurrentTimeMs(clampedMs);
+  };
+
+  // Play / Pause toggle
+  const togglePlay = () => {
+    if (!videoRef.current) return;
+    if (videoRef.current.paused) {
+      videoRef.current.play();
+      setIsPlaying(true);
+    } else {
+      videoRef.current.pause();
+      setIsPlaying(false);
+    }
+  };
+
+  // Toggle mute
+  const toggleMute = () => {
+    if (!videoRef.current) return;
+    videoRef.current.muted = !videoRef.current.muted;
+    setIsMuted(videoRef.current.muted);
+  };
+
+  // Timeline event selection handler
+  const handleSelectEvent = (eventId: string | null) => {
+    subtitles.setSelectedEventId(eventId);
+    if (eventId) {
+      const ev = subtitles.events.find((e) => e.id === eventId);
+      if (ev && videoRef.current) {
+        videoRef.current.currentTime = ev.start_ms / 1000;
+        subtitles.setCurrentTimeMs(ev.start_ms);
+      }
+    }
+  };
+
+  // Split at playhead helper
+  const handleSplitAtPlayhead = (eventId: string, splitMs: number) => {
+    subtitles.splitEvent(eventId, splitMs);
+    toast({
+      title: "Subtitle Split",
+      description: `Split subtitle event at ${(splitMs / 1000).toFixed(2)}s.`,
+    });
+  };
+
+  // Merge with next helper
+  const handleMergeWithNext = (eventId: string) => {
+    const evIndex = subtitles.events.findIndex((e) => e.id === eventId);
+    if (evIndex >= 0 && evIndex < subtitles.events.length - 1) {
+      const nextEv = subtitles.events[evIndex + 1];
+      subtitles.mergeEvents([eventId, nextEv.id]);
+      toast({
+        title: "Subtitles Merged",
+        description: `Merged events #${evIndex + 1} and #${evIndex + 2}.`,
+      });
+    }
+  };
+
+  // Save all subtitle modifications
+  const handleSaveSubtitles = async () => {
+    await subtitles.saveAll();
+    toast({
+      title: "Subtitles Saved",
+      description: "All changes committed and ASS document recompiled.",
+    });
+  };
+
+  // Global Keyboard shortcuts: Space for play/pause, Ctrl+Z for undo, Ctrl+Y for redo
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea") return;
+
+      if (e.code === "Space") {
+        e.preventDefault();
+        togglePlay();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (subtitles.canRedo) subtitles.redo();
+        } else {
+          if (subtitles.canUndo) subtitles.undo();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) {
+        e.preventDefault();
+        if (subtitles.canRedo) subtitles.redo();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [subtitles]);
+
   const streamUrl = clipId ? api.clips.getStreamUrl(clipId) : "";
   const downloadUrl = clipId ? api.clips.getDownloadUrl(clipId) : "";
+  const assUrl = clipId ? api.subtitles.getAssUrl(clipId) : "";
+
+  // Check if selected event has a consecutive next event to merge with
+  const selectedEventIdx = subtitles.events.findIndex((e) => e.id === subtitles.selectedEventId);
+  const nextEventExists = selectedEventIdx >= 0 && selectedEventIdx < subtitles.events.length - 1;
 
   return (
     <PageContainer
       title={clip ? `Studio: ${clip.title}` : `Studio: ${clipId || "Draft"}`}
-      description="Vertical 9:16 preview player, stream verification, and export downloads."
+      description="Vertical 9:16 interactive player, subtitle timeline workstation, presets, and MP4 downloads."
       action={
         <div className="flex items-center gap-2">
           {clip && clip.status === "COMPLETED" && (
-            <Button asChild variant="default" size="sm" className="gap-1.5 h-8 text-xs">
-              <a href={downloadUrl} download={clip.output_filename || `${clip.title}.mp4`}>
-                <Download className="h-3.5 w-3.5" />
-                <span>Download MP4</span>
-              </a>
-            </Button>
+            <>
+              <Button asChild variant="outline" size="sm" className="gap-1.5 h-8 text-xs">
+                <a href={assUrl} download={`subtitles_${clip.id.slice(0, 8)}.ass`}>
+                  <Download className="h-3.5 w-3.5 text-primary" />
+                  <span>Export ASS</span>
+                </a>
+              </Button>
+              <Button asChild variant="default" size="sm" className="gap-1.5 h-8 text-xs">
+                <a href={downloadUrl} download={clip.output_filename || `${clip.title}.mp4`}>
+                  <Download className="h-3.5 w-3.5" />
+                  <span>Download MP4</span>
+                </a>
+              </Button>
+            </>
           )}
 
           <Button asChild variant="outline" size="sm" className="gap-2 h-8 text-xs">
@@ -173,11 +337,11 @@ export const StudioPage: React.FC = () => {
       }
     >
       {isLoading ? (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <div className="lg:col-span-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7">
             <Skeleton className="h-[520px] w-full rounded-xl" />
           </div>
-          <div>
+          <div className="lg:col-span-5">
             <Skeleton className="h-[520px] w-full rounded-xl" />
           </div>
         </div>
@@ -198,19 +362,27 @@ export const StudioPage: React.FC = () => {
           <p className="text-xs text-muted-foreground">The requested clip ID does not exist.</p>
         </Card>
       ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* Left Column: 9:16 Vertical Preview Player */}
-          <div className="lg:col-span-2 space-y-4">
-            <Card className="p-6 bg-black/60 border-border/80 flex flex-col items-center justify-center min-h-[520px]">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          {/* Left Column: 9:16 Vertical Preview Player + Subtitle Timeline */}
+          <div className="lg:col-span-7 space-y-4 flex flex-col items-center">
+            {/* Player Card */}
+            <Card className="w-full p-4 md:p-6 bg-black/60 border-border/80 flex flex-col items-center justify-center min-h-[500px]">
               {clip.status === "COMPLETED" ? (
                 <div className="w-full flex flex-col items-center justify-center space-y-3">
-                  {/* 9:16 Vertical Aspect Canvas Container */}
-                  <div className="relative w-full max-w-[340px] aspect-[9/16] bg-black rounded-xl overflow-hidden shadow-2xl border border-zinc-800 flex items-center justify-center">
+                  {/* 9:16 Vertical Aspect Canvas Container with DOM Subtitle Overlay */}
+                  <div
+                    ref={videoContainerRef}
+                    className="relative w-full max-w-[340px] aspect-[9/16] bg-black rounded-xl overflow-hidden shadow-2xl border border-zinc-800 flex items-center justify-center"
+                    data-testid="video-player-container"
+                  >
                     <video
+                      ref={videoRef}
                       key={streamUrl}
-                      controls
                       playsInline
                       preload="metadata"
+                      onTimeUpdate={handleTimeUpdate}
+                      onPlay={() => setIsPlaying(true)}
+                      onPause={() => setIsPlaying(false)}
                       className="w-full h-full object-contain"
                       data-testid="clip-video-player"
                       onError={(e) => {
@@ -223,8 +395,17 @@ export const StudioPage: React.FC = () => {
                       Your browser does not support HTML5 MP4 video playback.
                     </video>
 
+                    {/* Live Synchronized Subtitle Overlay */}
+                    <SubtitleLiveOverlay
+                      events={subtitles.events}
+                      currentTimeMs={subtitles.currentTimeMs}
+                      styleConfig={subtitles.styleConfig}
+                      containerWidth={containerDimensions.width}
+                      containerHeight={containerDimensions.height}
+                    />
+
                     {isPlaybackError && (
-                      <div className="absolute inset-0 bg-black/85 flex flex-col items-center justify-center p-4 text-center space-y-2 z-10">
+                      <div className="absolute inset-0 bg-black/85 flex flex-col items-center justify-center p-4 text-center space-y-2 z-30">
                         <AlertCircle className="h-6 w-6 text-rose-400" />
                         <p className="text-xs font-semibold text-rose-300">Playback Error</p>
                         <p className="text-[11px] text-zinc-400 leading-normal">
@@ -234,11 +415,41 @@ export const StudioPage: React.FC = () => {
                     )}
                   </div>
 
+                  {/* Playback Controls & Video Details */}
                   <div className="flex items-center justify-between w-full max-w-[340px] px-1 text-xs text-muted-foreground">
-                    <span className="font-mono text-[11px]">9:16 • {clip.width || 1080}x{clip.height || 1920}</span>
-                    <Badge variant="outline" className="text-[10px] uppercase font-mono">
-                      {clip.conversion_mode || clip.aspect_ratio_mode}
-                    </Badge>
+                    <div className="flex items-center gap-2">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={togglePlay}
+                        className="h-7 w-7 text-zinc-300 hover:text-white"
+                        title={isPlaying ? "Pause (Space)" : "Play (Space)"}
+                        data-testid="player-play-btn"
+                      >
+                        {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        onClick={toggleMute}
+                        className="h-7 w-7 text-zinc-300 hover:text-white"
+                        title={isMuted ? "Unmute" : "Mute"}
+                      >
+                        {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+                      </Button>
+                      <span className="font-mono text-[11px] text-zinc-400">
+                        {(subtitles.currentTimeMs / 1000).toFixed(1)}s
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px]">
+                        9:16 • {clip.width || 1080}x{clip.height || 1920}
+                      </span>
+                      <Badge variant="outline" className="text-[10px] uppercase font-mono">
+                        {clip.conversion_mode || clip.aspect_ratio_mode}
+                      </Badge>
+                    </div>
                   </div>
                 </div>
               ) : clip.status === "QUEUED" || clip.status === "PROCESSING" ? (
@@ -336,11 +547,54 @@ export const StudioPage: React.FC = () => {
                 </div>
               )}
             </Card>
+
+            {/* Interactive Subtitle Timeline Component */}
+            {clip.status === "COMPLETED" && (
+              <SubtitleTimeline
+                clipDurationMs={clip.duration_ms}
+                currentTimeMs={subtitles.currentTimeMs}
+                events={subtitles.events}
+                selectedEventId={subtitles.selectedEventId}
+                onSelectEvent={handleSelectEvent}
+                onSeek={handleSeek}
+                onUpdateEventTiming={subtitles.updateEventTiming}
+                onSplitAtPlayhead={handleSplitAtPlayhead}
+              />
+            )}
           </div>
 
-          {/* Right Column: Metadata & Specifications Panel */}
-          <div className="space-y-4">
-            {/* Stream & Encoding Specifications Card */}
+          {/* Right Column: Workstation Controls (Editor, Styling, Specifications) */}
+          <div className="lg:col-span-5 space-y-4">
+            {/* Subtitle Event Editor */}
+            {clip.status === "COMPLETED" && (
+              <SubtitleEventEditor
+                selectedEvent={subtitles.selectedEvent}
+                clipDurationMs={clip.duration_ms}
+                currentTimeMs={subtitles.currentTimeMs}
+                canUndo={subtitles.canUndo}
+                canRedo={subtitles.canRedo}
+                onUndo={subtitles.undo}
+                onRedo={subtitles.redo}
+                onUpdateText={subtitles.updateEventText}
+                onUpdateTiming={subtitles.updateEventTiming}
+                onSplitEvent={(eventId, splitMs) => subtitles.splitEvent(eventId, splitMs)}
+                onMergeWithNext={handleMergeWithNext}
+                onDeleteEvent={subtitles.deleteEvent}
+                onCreateEvent={subtitles.createEvent}
+                onSave={handleSaveSubtitles}
+                hasUnsavedChanges={subtitles.hasUnsavedChanges}
+                isSaving={subtitles.isSaving}
+                nextEventExists={nextEventExists}
+              />
+            )}
+
+            {/* Subtitle Styling & Presets Configuration Panel */}
+            <SubtitleStylingPanel
+              clipId={clip.id}
+              onStyleUpdated={() => subtitles.refreshStyle()}
+            />
+
+            {/* Clip Specifications Card */}
             <Card>
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
@@ -443,9 +697,6 @@ export const StudioPage: React.FC = () => {
                 )}
               </CardContent>
             </Card>
-
-            {/* Subtitles Styling & Presets Configuration Panel */}
-            <SubtitleStylingPanel clipId={clip.id} />
           </div>
         </div>
       )}

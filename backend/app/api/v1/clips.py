@@ -29,17 +29,28 @@ from backend.app.services.clip_generation import (
 from backend.app.services.queue import job_queue
 from backend.app.services.subtitles import (
     AssDocumentError,
+    SubtitleEventCreateRequest,
+    SubtitleEventSplitRequest,
+    SubtitleEventUpdateRequest,
+    SubtitleEventsBatchUpdateRequest,
+    SubtitleEventsMergeRequest,
     SubtitleGenerateRequest,
     SubtitleStyleValidationError,
     SubtitleTrackResponse,
     SubtitleValidationError,
+    batch_update_subtitle_events,
     compile_and_save_ass_for_clip,
+    create_subtitle_event,
     create_subtitle_track_for_clip,
+    delete_subtitle_event,
     font_manager,
     get_active_subtitle_track_for_clip,
     get_preset,
+    merge_subtitle_events,
     read_ass_file,
     resolve_style,
+    split_subtitle_event,
+    update_subtitle_event,
     validate_custom_overrides,
 )
 from backend.app.models.subtitle_track import SubtitleTrack
@@ -966,4 +977,162 @@ async def reset_clip_subtitle_style(
         resolved_font=resolved_font,
         is_font_fallback=is_fallback,
     )
+
+
+# --- Subtitle Event Interactive Editing Endpoints (Phase 18.5) ---
+
+@router.post(
+    "/{clip_id}/subtitles/events",
+    status_code=status.HTTP_201_CREATED,
+    summary="Create Subtitle Event",
+    description="Appends or inserts a new subtitle event into the active track and recompiles ASS.",
+)
+async def create_clip_subtitle_event(
+    clip_id: str,
+    payload: SubtitleEventCreateRequest,
+    db: AsyncSession = Depends(get_database),
+):
+    """Creates a new subtitle event and atomically recompiles ASS document."""
+    try:
+        track, new_event = await create_subtitle_event(
+            session=db,
+            clip_id=clip_id,
+            start_ms=payload.start_ms,
+            end_ms=payload.end_ms,
+            text=payload.text,
+            style_name=payload.style_name,
+            recompile=True,
+        )
+        return _serialize_subtitle_track(track)
+    except (ValidationError, SubtitleValidationError) as e:
+        raise ValidationError(str(e))
+
+
+@router.post(
+    "/{clip_id}/subtitles/events/merge",
+    status_code=status.HTTP_200_OK,
+    summary="Merge Adjacent Subtitle Events",
+    description="Merges two or more consecutive subtitle events into a single consolidated event.",
+)
+async def merge_clip_subtitle_events(
+    clip_id: str,
+    payload: SubtitleEventsMergeRequest,
+    db: AsyncSession = Depends(get_database),
+):
+    """Merges adjacent events and atomically recompiles ASS document."""
+    try:
+        track, merged_ev = await merge_subtitle_events(
+            session=db,
+            clip_id=clip_id,
+            event_ids=payload.event_ids,
+            recompile=True,
+        )
+        return _serialize_subtitle_track(track)
+    except (ValidationError, SubtitleValidationError) as e:
+        raise ValidationError(str(e))
+
+
+@router.put(
+    "/{clip_id}/subtitles/events/batch",
+    status_code=status.HTTP_200_OK,
+    summary="Batch Update Subtitle Events",
+    description="Atomically updates timings or texts for multiple events in a single transaction.",
+)
+async def batch_update_clip_subtitle_events(
+    clip_id: str,
+    payload: SubtitleEventsBatchUpdateRequest,
+    db: AsyncSession = Depends(get_database),
+):
+    """Updates multiple events in a single transaction and atomically recompiles ASS."""
+    try:
+        updates = [item.model_dump() for item in payload.events]
+        track = await batch_update_subtitle_events(
+            session=db,
+            clip_id=clip_id,
+            event_updates=updates,
+            recompile=True,
+        )
+        return _serialize_subtitle_track(track)
+    except (ValidationError, SubtitleValidationError) as e:
+        raise ValidationError(str(e))
+
+
+@router.put(
+    "/{clip_id}/subtitles/events/{event_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Update Subtitle Event",
+    description="Updates text, timing, or style of an existing subtitle event and recompiles ASS.",
+)
+async def update_clip_subtitle_event(
+    clip_id: str,
+    event_id: str,
+    payload: SubtitleEventUpdateRequest,
+    db: AsyncSession = Depends(get_database),
+):
+    """Updates a subtitle event and atomically recompiles ASS document."""
+    try:
+        track, updated_event = await update_subtitle_event(
+            session=db,
+            clip_id=clip_id,
+            event_id=event_id,
+            text=payload.text,
+            start_ms=payload.start_ms,
+            end_ms=payload.end_ms,
+            style_name=payload.style_name,
+            words=payload.words,
+            recompile=True,
+        )
+        return _serialize_subtitle_track(track)
+    except (ValidationError, SubtitleValidationError) as e:
+        raise ValidationError(str(e))
+
+
+@router.delete(
+    "/{clip_id}/subtitles/events/{event_id}",
+    status_code=status.HTTP_200_OK,
+    summary="Delete Subtitle Event",
+    description="Deletes an event from the active subtitle track, re-indexes, and recompiles ASS.",
+)
+async def delete_clip_subtitle_event(
+    clip_id: str,
+    event_id: str,
+    db: AsyncSession = Depends(get_database),
+):
+    """Deletes an event and atomically recompiles ASS document."""
+    track = await delete_subtitle_event(
+        session=db,
+        clip_id=clip_id,
+        event_id=event_id,
+        recompile=True,
+    )
+    return _serialize_subtitle_track(track)
+
+
+@router.post(
+    "/{clip_id}/subtitles/events/{event_id}/split",
+    status_code=status.HTTP_200_OK,
+    summary="Split Subtitle Event",
+    description="Splits an existing event into two consecutive events at the specified timestamp.",
+)
+async def split_clip_subtitle_event(
+    clip_id: str,
+    event_id: str,
+    payload: SubtitleEventSplitRequest,
+    db: AsyncSession = Depends(get_database),
+):
+    """Splits an event at split_ms and atomically recompiles ASS document."""
+    try:
+        track, ev1, ev2 = await split_subtitle_event(
+            session=db,
+            clip_id=clip_id,
+            event_id=event_id,
+            split_ms=payload.split_ms,
+            first_part_text=payload.first_part_text,
+            second_part_text=payload.second_part_text,
+            recompile=True,
+        )
+        return _serialize_subtitle_track(track)
+    except (ValidationError, SubtitleValidationError) as e:
+        raise ValidationError(str(e))
+
 
