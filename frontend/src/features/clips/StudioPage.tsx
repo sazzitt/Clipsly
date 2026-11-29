@@ -70,6 +70,7 @@ export const StudioPage: React.FC = () => {
     clipId: clipId || "",
     clipDurationMs: clip?.duration_ms || 10000,
   });
+  const { reloadTrack, setCurrentTimeMs } = subtitles;
 
   const fetchClip = useCallback(async () => {
     if (!clipId) return;
@@ -126,7 +127,7 @@ export const StudioPage: React.FC = () => {
             title: "Clip Generated",
             description: "Vertical 9:16 clip is ready for interactive preview.",
           });
-          subtitles.reloadTrack();
+          reloadTrack();
         } else if (updated.status === "FAILED") {
           toast({
             title: "Generation Failed",
@@ -147,7 +148,36 @@ export const StudioPage: React.FC = () => {
     }, 1500);
 
     return () => clearInterval(interval);
-  }, [clip, toast, subtitles]);
+  }, [clip, toast, reloadTrack]);
+
+  // High-resolution requestAnimationFrame playback clock active ONLY while video plays
+  useEffect(() => {
+    if (!isPlaying) return;
+
+    let rafId: number | null = null;
+    let cancelled = false;
+
+    const tick = () => {
+      if (cancelled) return;
+      const vid = videoRef.current;
+      if (vid && !vid.paused && !vid.ended) {
+        const ms = Math.round(vid.currentTime * 1000);
+        setCurrentTimeMs(ms);
+        rafId = requestAnimationFrame(tick);
+      } else {
+        setIsPlaying(false);
+      }
+    };
+
+    rafId = requestAnimationFrame(tick);
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+    };
+  }, [isPlaying, setCurrentTimeMs]);
 
   // Measure video player container for exact 9:16 subtitle scaling
   useEffect(() => {
@@ -212,7 +242,10 @@ export const StudioPage: React.FC = () => {
   const togglePlay = () => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
-      videoRef.current.play();
+      const playPromise = videoRef.current.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => setIsPlaying(false));
+      }
       setIsPlaying(true);
     } else {
       videoRef.current.pause();
@@ -263,11 +296,19 @@ export const StudioPage: React.FC = () => {
 
   // Save all subtitle modifications
   const handleSaveSubtitles = async () => {
-    await subtitles.saveAll();
-    toast({
-      title: "Subtitles Saved",
-      description: "All changes committed and ASS document recompiled.",
-    });
+    const ok = await subtitles.saveAll();
+    if (ok) {
+      toast({
+        title: "Subtitles Saved",
+        description: "All changes committed and ASS document recompiled.",
+      });
+    } else {
+      toast({
+        title: "Save Failed",
+        description: subtitles.error || "Could not save subtitle changes.",
+        variant: "destructive",
+      });
+    }
   };
 
   // Global Keyboard shortcuts: Space for play/pause, Ctrl+Z for undo, Ctrl+Y for redo
@@ -300,9 +341,13 @@ export const StudioPage: React.FC = () => {
   const downloadUrl = clipId ? api.clips.getDownloadUrl(clipId) : "";
   const assUrl = clipId ? api.subtitles.getAssUrl(clipId) : "";
 
-  // Check if selected event has a consecutive next event to merge with
+  // Neighbor bounds and adjacency for selected event
   const selectedEventIdx = subtitles.events.findIndex((e) => e.id === subtitles.selectedEventId);
   const nextEventExists = selectedEventIdx >= 0 && selectedEventIdx < subtitles.events.length - 1;
+  const prevEventEndMs = selectedEventIdx > 0 ? subtitles.events[selectedEventIdx - 1].end_ms : 0;
+  const nextEventStartMs = nextEventExists
+    ? subtitles.events[selectedEventIdx + 1].start_ms
+    : undefined;
 
   return (
     <PageContainer
@@ -381,8 +426,11 @@ export const StudioPage: React.FC = () => {
                       playsInline
                       preload="metadata"
                       onTimeUpdate={handleTimeUpdate}
+                      onSeeking={handleTimeUpdate}
+                      onSeeked={handleTimeUpdate}
                       onPlay={() => setIsPlaying(true)}
                       onPause={() => setIsPlaying(false)}
+                      onEnded={() => setIsPlaying(false)}
                       className="w-full h-full object-contain"
                       data-testid="clip-video-player"
                       onError={(e) => {
@@ -558,6 +606,7 @@ export const StudioPage: React.FC = () => {
                 onSelectEvent={handleSelectEvent}
                 onSeek={handleSeek}
                 onUpdateEventTiming={subtitles.updateEventTiming}
+                onCommitTimingChange={subtitles.commitHistorySnapshot}
                 onSplitAtPlayhead={handleSplitAtPlayhead}
               />
             )}
@@ -585,12 +634,15 @@ export const StudioPage: React.FC = () => {
                 hasUnsavedChanges={subtitles.hasUnsavedChanges}
                 isSaving={subtitles.isSaving}
                 nextEventExists={nextEventExists}
+                prevEventEndMs={prevEventEndMs}
+                nextEventStartMs={nextEventStartMs}
               />
             )}
 
             {/* Subtitle Styling & Presets Configuration Panel */}
             <SubtitleStylingPanel
               clipId={clip.id}
+              trackId={subtitles.track?.id}
               onStyleUpdated={() => subtitles.refreshStyle()}
             />
 

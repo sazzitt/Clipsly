@@ -10,6 +10,7 @@ Enforces:
 import os
 from pathlib import Path
 import re
+from typing import Optional, Tuple
 import uuid
 from backend.app.core.config import settings
 
@@ -53,14 +54,23 @@ def get_ass_file_path(clip_id: str) -> Path:
     return target_path
 
 
-def atomic_write_ass_file(clip_id: str, content: str) -> Path:
-    """Atomically writes UTF-8 encoded ASS document content to storage/subtitles/{clip_id}.ass.
+def cleanup_staged_ass_file(temp_path: Optional[Path]) -> None:
+    """Safely unlinks a temporary staged ASS file if it still exists."""
+    if temp_path and temp_path.exists():
+        try:
+            temp_path.unlink()
+        except OSError:
+            pass
 
-    Writes to a unique temporary file first, flushes to disk, and replaces destination atomically.
-    Scratch files are unlinked in finally block if replacement fails.
+
+def stage_ass_temp_file(clip_id: str, content: str) -> Tuple[Path, Path]:
+    """Stages UTF-8 encoded ASS content into a flushed temporary file on disk.
+
+    Does NOT replace the destination file yet. On failure during write/fsync,
+    cleans up the scratch file before re-raising.
 
     Returns:
-        The destination Path of the compiled .ass file.
+        (temp_path, dest_path)
     """
     if not content or not content.strip():
         raise ValueError("Cannot write empty or whitespace-only ASS content.")
@@ -77,16 +87,32 @@ def atomic_write_ass_file(clip_id: str, content: str) -> Path:
             f.write(content)
             f.flush()
             os.fsync(f.fileno())
+        return temp_path, dest_path
+    except Exception:
+        cleanup_staged_ass_file(temp_path)
+        raise
 
-        # Atomic replacement
+
+def commit_staged_ass_file(temp_path: Path, dest_path: Path) -> Path:
+    """Atomically replaces dest_path with the staged temp_path via os.replace."""
+    try:
         os.replace(temp_path, dest_path)
         return dest_path
     finally:
-        if temp_path.exists():
-            try:
-                temp_path.unlink()
-            except OSError:
-                pass
+        cleanup_staged_ass_file(temp_path)
+
+
+def atomic_write_ass_file(clip_id: str, content: str) -> Path:
+    """Atomically writes UTF-8 encoded ASS document content to storage/subtitles/{clip_id}.ass.
+
+    Writes to a unique temporary file first, flushes to disk, and replaces destination atomically.
+    Scratch files are unlinked if replacement fails.
+
+    Returns:
+        The destination Path of the compiled .ass file.
+    """
+    temp_path, dest_path = stage_ass_temp_file(clip_id, content)
+    return commit_staged_ass_file(temp_path, dest_path)
 
 
 def read_ass_file(clip_id: str) -> Optional[str]:

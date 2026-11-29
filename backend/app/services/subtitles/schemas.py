@@ -106,6 +106,7 @@ class SubtitleEventCreateRequest(BaseModel):
     end_ms: int = Field(..., gt=0, description="End timestamp relative to clip (ms)")
     text: str = Field(..., min_length=1, max_length=500, description="Dialogue text")
     style_name: str = Field(default="Default", max_length=64)
+    words: Optional[List[NormalizedWord]] = None
 
 
 class SubtitleEventUpdateRequest(BaseModel):
@@ -137,53 +138,14 @@ class SubtitleEventBatchItem(BaseModel):
     end_ms: int = Field(..., gt=0)
     text: str = Field(..., min_length=1, max_length=500)
     style_name: Optional[str] = "Default"
-
-
-class SubtitleEventsBatchUpdateRequest(BaseModel):
-    """Request payload to batch update multiple subtitle events."""
-    events: List[SubtitleEventBatchItem] = Field(..., min_length=1)
-
-
-class SubtitleEventCreateRequest(BaseModel):
-    """Request payload to create a new subtitle event."""
-    start_ms: int = Field(..., ge=0, description="Start timestamp relative to clip (ms)")
-    end_ms: int = Field(..., gt=0, description="End timestamp relative to clip (ms)")
-    text: str = Field(..., min_length=1, max_length=500, description="Dialogue text")
-    style_name: str = Field(default="Default", max_length=64)
-
-
-class SubtitleEventUpdateRequest(BaseModel):
-    """Request payload to update an existing subtitle event."""
-    text: Optional[str] = Field(None, min_length=1, max_length=500)
-    start_ms: Optional[int] = Field(None, ge=0)
-    end_ms: Optional[int] = Field(None, gt=0)
-    style_name: Optional[str] = Field(None, max_length=64)
     words: Optional[List[NormalizedWord]] = None
 
 
-class SubtitleEventSplitRequest(BaseModel):
-    """Request payload to split an existing subtitle event at a timestamp."""
-    split_ms: int = Field(..., ge=0, description="Timestamp in ms where split occurs")
-    first_part_text: Optional[str] = Field(None, min_length=1, max_length=500)
-    second_part_text: Optional[str] = Field(None, min_length=1, max_length=500)
-
-
-class SubtitleEventsMergeRequest(BaseModel):
-    """Request payload to merge two or more adjacent subtitle events."""
-    event_ids: List[str] = Field(..., min_length=2, description="List of 2+ event UUIDs to merge")
-
-
-class SubtitleEventBatchItem(BaseModel):
-    """Single event item in a batch update payload."""
-    id: str
-    sequence_index: Optional[int] = None
-    start_ms: int = Field(..., ge=0)
-    end_ms: int = Field(..., gt=0)
-    text: str = Field(..., min_length=1, max_length=500)
-    style_name: Optional[str] = "Default"
-
-
 class SubtitleEventsBatchUpdateRequest(BaseModel):
-    """Request payload to batch update multiple subtitle events."""
-    events: List[SubtitleEventBatchItem] = Field(..., min_length=1)
+    """Request payload to batch update or reconcile subtitle events."""
+    events: List[SubtitleEventBatchItem] = Field(default_factory=list)
+    replace_all: bool = Field(
+        default=False,
+        description="If true, reconciles the full track (creates new IDs, updates existing, deletes omitted)."
+    )
 

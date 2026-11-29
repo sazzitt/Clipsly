@@ -2,15 +2,6 @@ from backend.app.services.subtitles.ass_escape import (
     sanitize_ass_text,
     sanitize_word_token,
 )
-from backend.app.services.subtitles.event_service import (
-    batch_update_subtitle_events,
-    create_subtitle_event,
-    delete_subtitle_event,
-    interpolate_words_for_text,
-    merge_subtitle_events,
-    split_subtitle_event,
-    update_subtitle_event,
-)
 from backend.app.services.subtitles.ass_generator import (
     AssDocumentError,
     format_karaoke_dialogue_text,

@@ -17,7 +17,13 @@ export interface SubtitleTimelineProps {
   selectedEventId: string | null;
   onSelectEvent: (eventId: string | null) => void;
   onSeek: (timeMs: number) => void;
-  onUpdateEventTiming: (eventId: string, startMs: number, endMs: number) => void;
+  onUpdateEventTiming: (
+    eventId: string,
+    startMs: number,
+    endMs: number,
+    commitHistory?: boolean
+  ) => void;
+  onCommitTimingChange?: () => void;
   onSplitAtPlayhead?: (eventId: string, splitMs: number) => void;
 }
 
@@ -25,7 +31,7 @@ function formatTimecode(ms: number): string {
   const totalSeconds = Math.max(0, ms) / 1000;
   const mins = Math.floor(totalSeconds / 60);
   const secs = (totalSeconds % 60).toFixed(2);
-  const paddedSecs = (totalSeconds % 60) < 10 ? `0${secs}` : secs;
+  const paddedSecs = totalSeconds % 60 < 10 ? `0${secs}` : secs;
   return `${mins}:${paddedSecs}`;
 }
 
@@ -37,31 +43,34 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
   onSelectEvent,
   onSeek,
   onUpdateEventTiming,
+  onCommitTimingChange,
   onSplitAtPlayhead,
 }) => {
   const [zoomPercent, setZoomPercent] = useState<number>(100);
   const trackRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
-  // Dragging state
   const draggingRef = useRef<{
     type: "move" | "resize-left" | "resize-right" | "scrub";
     eventId?: string;
     initialMouseX: number;
     initialStartMs: number;
     initialEndMs: number;
+    minBoundMs: number;
+    maxBoundMs: number;
+    didModifyTiming: boolean;
   } | null>(null);
 
-  // Zoom controls
+  // Zoom controls (100% - 600%)
   const handleZoomIn = () => setZoomPercent((prev) => Math.min(600, prev + 50));
   const handleZoomOut = () => setZoomPercent((prev) => Math.max(100, prev - 50));
   const handleZoomReset = () => setZoomPercent(100);
 
-  // Convert mouse X position inside track to milliseconds
   const getMsFromClientX = useCallback(
     (clientX: number): number => {
       if (!trackRef.current) return 0;
       const rect = trackRef.current.getBoundingClientRect();
+      if (rect.width <= 0) return 0;
       const relativeX = Math.max(0, Math.min(rect.width, clientX - rect.left));
       const ratio = relativeX / rect.width;
       return Math.round(ratio * clipDurationMs);
@@ -71,7 +80,6 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
 
   // Scrub timeline on ruler/track click
   const handleTrackMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    // Only handle if clicking empty track or ruler
     if ((e.target as HTMLElement).closest("[data-event-block]")) return;
     const ms = getMsFromClientX(e.clientX);
     onSeek(ms);
@@ -81,10 +89,13 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
       initialMouseX: e.clientX,
       initialStartMs: ms,
       initialEndMs: ms,
+      minBoundMs: 0,
+      maxBoundMs: clipDurationMs,
+      didModifyTiming: false,
     };
   };
 
-  // Drag start on event block
+  // Drag start on event block (compute non-overlap neighbor bounds at drag start)
   const handleEventMouseDown = (
     e: React.MouseEvent,
     event: SubtitleEvent,
@@ -93,23 +104,41 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
     e.stopPropagation();
     onSelectEvent(event.id);
 
+    const sorted = [...events].sort((a, b) => a.start_ms - b.start_ms);
+    const idx = sorted.findIndex((item) => item.id === event.id);
+    const prevEnd = idx > 0 ? sorted[idx - 1].end_ms : 0;
+    const nextStart =
+      idx >= 0 && idx < sorted.length - 1 ? sorted[idx + 1].start_ms : clipDurationMs;
+
     draggingRef.current = {
       type,
       eventId: event.id,
       initialMouseX: e.clientX,
       initialStartMs: event.start_ms,
       initialEndMs: event.end_ms,
+      minBoundMs: Math.max(0, prevEnd),
+      maxBoundMs: Math.min(clipDurationMs, nextStart),
+      didModifyTiming: false,
     };
   };
 
-  // Global mousemove and mouseup listeners for drag interactions
+  // Global mousemove and mouseup listeners for smooth drag & scrub interactions
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
       if (!draggingRef.current || !trackRef.current) return;
-      const { type, eventId, initialMouseX, initialStartMs, initialEndMs } =
-        draggingRef.current;
+      const {
+        type,
+        eventId,
+        initialMouseX,
+        initialStartMs,
+        initialEndMs,
+        minBoundMs,
+        maxBoundMs,
+      } = draggingRef.current;
 
       const trackWidth = trackRef.current.getBoundingClientRect().width;
+      if (trackWidth <= 0) return;
+
       const deltaX = e.clientX - initialMouseX;
       const deltaMs = Math.round((deltaX / trackWidth) * clipDurationMs);
 
@@ -121,29 +150,42 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
         let newStart = initialStartMs + deltaMs;
         let newEnd = newStart + duration;
 
-        if (newStart < 0) {
-          newStart = 0;
-          newEnd = duration;
+        if (newStart < minBoundMs) {
+          newStart = minBoundMs;
+          newEnd = newStart + duration;
         }
-        if (newEnd > clipDurationMs) {
-          newEnd = clipDurationMs;
-          newStart = Math.max(0, newEnd - duration);
+        if (newEnd > maxBoundMs) {
+          newEnd = maxBoundMs;
+          newStart = Math.max(minBoundMs, newEnd - duration);
         }
 
-        onUpdateEventTiming(eventId, newStart, newEnd);
+        if (newStart !== initialStartMs || newEnd !== initialEndMs) {
+          draggingRef.current.didModifyTiming = true;
+        }
+        onUpdateEventTiming(eventId, newStart, newEnd, false);
       } else if (type === "resize-left" && eventId) {
         let newStart = initialStartMs + deltaMs;
-        newStart = Math.max(0, Math.min(initialEndMs - 50, newStart));
-        onUpdateEventTiming(eventId, newStart, initialEndMs);
+        newStart = Math.max(minBoundMs, Math.min(initialEndMs - 50, newStart));
+        if (newStart !== initialStartMs) {
+          draggingRef.current.didModifyTiming = true;
+        }
+        onUpdateEventTiming(eventId, newStart, initialEndMs, false);
       } else if (type === "resize-right" && eventId) {
         let newEnd = initialEndMs + deltaMs;
-        newEnd = Math.min(clipDurationMs, Math.max(initialStartMs + 50, newEnd));
-        onUpdateEventTiming(eventId, initialStartMs, newEnd);
+        newEnd = Math.min(maxBoundMs, Math.max(initialStartMs + 50, newEnd));
+        if (newEnd !== initialEndMs) {
+          draggingRef.current.didModifyTiming = true;
+        }
+        onUpdateEventTiming(eventId, initialStartMs, newEnd, false);
       }
     };
 
     const handleMouseUp = () => {
+      const drag = draggingRef.current;
       draggingRef.current = null;
+      if (drag && drag.didModifyTiming && onCommitTimingChange) {
+        onCommitTimingChange();
+      }
     };
 
     window.addEventListener("mousemove", handleMouseMove);
@@ -152,16 +194,21 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
       window.removeEventListener("mousemove", handleMouseMove);
       window.removeEventListener("mouseup", handleMouseUp);
     };
-  }, [clipDurationMs, getMsFromClientX, onSeek, onUpdateEventTiming]);
+  }, [
+    clipDurationMs,
+    getMsFromClientX,
+    onSeek,
+    onUpdateEventTiming,
+    onCommitTimingChange,
+  ]);
 
-  // Selected event covers current playhead?
   const selectedEvent = events.find((e) => e.id === selectedEventId);
   const canSplitAtPlayhead =
     selectedEvent &&
-    currentTimeMs > selectedEvent.start_ms + 50 &&
-    currentTimeMs < selectedEvent.end_ms - 50;
+    currentTimeMs >= selectedEvent.start_ms + 50 &&
+    currentTimeMs <= selectedEvent.end_ms - 50;
 
-  // Ruler ticks (one major tick every 1s, or 5s depending on zoom)
+  // Ruler ticks (1s / 2s / 5s based on zoom)
   const durationSec = Math.ceil(clipDurationMs / 1000);
   const tickStepSec = zoomPercent >= 300 ? 1 : zoomPercent >= 150 ? 2 : 5;
   const tickMarks: number[] = [];
@@ -170,7 +217,7 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
   }
 
   const playheadPercent =
-    clipDurationMs > 0 ? (currentTimeMs / clipDurationMs) * 100 : 0;
+    clipDurationMs > 0 ? Math.min(100, Math.max(0, (currentTimeMs / clipDurationMs) * 100)) : 0;
 
   return (
     <div
@@ -179,10 +226,9 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
     >
       {/* Top Toolbar */}
       <div className="flex items-center justify-between px-1 text-xs">
-        {/* Playhead readout */}
         <div className="flex items-center gap-2 font-mono text-zinc-300">
           <Clock className="h-3.5 w-3.5 text-primary" />
-          <span className="font-semibold text-primary">
+          <span className="font-semibold text-primary" data-testid="timeline-current-time">
             {formatTimecode(currentTimeMs)}
           </span>
           <span className="text-zinc-500">/</span>
@@ -192,7 +238,6 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
           </span>
         </div>
 
-        {/* Action & Zoom controls */}
         <div className="flex items-center gap-1.5">
           {canSplitAtPlayhead && onSplitAtPlayhead && selectedEvent && (
             <Button
@@ -241,6 +286,7 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                 onClick={handleZoomReset}
                 className="h-6 w-6 text-zinc-400 hover:text-white ml-0.5"
                 title="Reset zoom"
+                data-testid="timeline-zoom-reset"
               >
                 <RotateCcw className="h-3 w-3" />
               </Button>
@@ -259,13 +305,14 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
           onMouseDown={handleTrackMouseDown}
           className="relative min-h-[110px] cursor-pointer"
           style={{ width: `${zoomPercent}%` }}
+          data-testid="timeline-track-surface"
         >
           {/* Time Ruler */}
           <div className="h-6 border-b border-zinc-800 bg-zinc-900/90 relative flex items-center text-[10px] font-mono text-zinc-400 select-none">
             {tickMarks.map((sec) => {
               const tickMs = sec * 1000;
               if (tickMs > clipDurationMs) return null;
-              const posPercent = (tickMs / clipDurationMs) * 100;
+              const posPercent = clipDurationMs > 0 ? (tickMs / clipDurationMs) * 100 : 0;
               return (
                 <div
                   key={sec}
@@ -284,11 +331,11 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
           {/* Subtitle Event Blocks Track */}
           <div className="relative h-[84px] p-1.5 flex items-center">
             {events.map((ev, idx) => {
-              const leftPct = (ev.start_ms / clipDurationMs) * 100;
-              const widthPct = Math.max(
-                0.5,
-                ((ev.end_ms - ev.start_ms) / clipDurationMs) * 100
-              );
+              const leftPct = clipDurationMs > 0 ? (ev.start_ms / clipDurationMs) * 100 : 0;
+              const widthPct =
+                clipDurationMs > 0
+                  ? Math.max(0.5, ((ev.end_ms - ev.start_ms) / clipDurationMs) * 100)
+                  : 5;
 
               const isSelected = ev.id === selectedEventId;
               const isActive =
@@ -299,6 +346,8 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                   key={ev.id}
                   data-event-block
                   data-testid={`timeline-event-${ev.id}`}
+                  data-start-ms={ev.start_ms}
+                  data-end-ms={ev.end_ms}
                   onMouseDown={(e) => handleEventMouseDown(e, ev, "move")}
                   className={`absolute top-2 bottom-2 rounded-md flex flex-col justify-between p-1.5 cursor-grab active:cursor-grabbing border transition-colors ${
                     isSelected
@@ -310,7 +359,7 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                   style={{
                     left: `${leftPct}%`,
                     width: `${widthPct}%`,
-                    minWidth: "32px",
+                    minWidth: "24px",
                   }}
                 >
                   {/* Left Resize Handle */}
@@ -364,7 +413,6 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
             style={{ left: `${playheadPercent}%` }}
             data-testid="timeline-playhead"
           >
-            {/* Playhead Handle Triangle */}
             <div className="absolute -top-1 -left-[5px] w-0 h-0 border-x-[5px] border-x-transparent border-t-[7px] border-t-rose-500" />
           </div>
         </div>

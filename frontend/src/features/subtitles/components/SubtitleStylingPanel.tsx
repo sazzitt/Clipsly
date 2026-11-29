@@ -28,11 +28,13 @@ import {
 
 interface SubtitleStylingPanelProps {
   clipId: string;
+  trackId?: string;
   onStyleUpdated?: (config: SubtitleStyleConfig) => void;
 }
 
 export const SubtitleStylingPanel: React.FC<SubtitleStylingPanelProps> = ({
   clipId,
+  trackId,
   onStyleUpdated,
 }) => {
   const { toast } = useToast();
@@ -94,12 +96,14 @@ export const SubtitleStylingPanel: React.FC<SubtitleStylingPanelProps> = ({
       setFonts(fontsRes.fonts);
       applyConfigToState(styleRes);
     } catch (err) {
-      const msg = err instanceof ClipslyApiError ? err.detail : "Failed to load subtitle styling data.";
-      setError(msg);
+      if (!(err instanceof ClipslyApiError && err.statusCode === 404 && !trackId)) {
+        const msg = err instanceof ClipslyApiError ? err.detail : "Failed to load subtitle styling data.";
+        setError(msg);
+      }
     } finally {
       setIsLoading(false);
     }
-  }, [clipId, applyConfigToState]);
+  }, [clipId, trackId, applyConfigToState]);
 
   useEffect(() => {
     loadData();

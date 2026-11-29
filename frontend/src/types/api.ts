@@ -623,10 +623,13 @@ export interface SubtitleEventBatchItem {
   start_ms?: number;
   end_ms?: number;
   text?: string;
+  style_name?: string;
+  words?: SubtitleWord[];
 }
 
 export interface SubtitleEventsBatchUpdateRequest {
   events: SubtitleEventBatchItem[];
+  replace_all?: boolean;
 }
 
 

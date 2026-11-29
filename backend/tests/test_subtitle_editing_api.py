@@ -365,3 +365,222 @@ async def test_original_transcript_remains_immutable(async_client: AsyncClient, 
         assert seg_after is not None
         assert seg_after.text == orig_text
         assert seg_after.text == "Original unchanged transcript sentence."
+
+
+@pytest.mark.asyncio
+async def test_duplicate_ids_and_overlap_rejected(async_client: AsyncClient, setup_clip_with_subtitles):
+    """Phase 18.5.1: Rejects duplicate event IDs and overlapping event intervals."""
+    data = setup_clip_with_subtitles
+    clip_id = data["clip_id"]
+    ev1_id = data["ev1_id"]
+    ev2_id = data["ev2_id"]
+
+    # 1. Duplicate IDs in merge -> 422 ValidationError
+    res_dup_merge = await async_client.post(
+        f"/api/v1/clips/{clip_id}/subtitles/events/merge",
+        json={"event_ids": [ev1_id, ev1_id]},
+    )
+    assert res_dup_merge.status_code == 422
+
+    # 2. Duplicate IDs in batch -> 422 ValidationError
+    res_dup_batch = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/batch",
+        json={
+            "events": [
+                {"id": ev1_id, "start_ms": 500, "end_ms": 2000, "text": "Dup 1"},
+                {"id": ev1_id, "start_ms": 500, "end_ms": 2000, "text": "Dup 2"},
+            ]
+        },
+    )
+    assert res_dup_batch.status_code == 422
+
+    # 3. Overlapping update (ev1 [500, 2500] moved onto ev2 [3000, 5500]) -> 422
+    res_overlap_upd = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/{ev1_id}",
+        json={"start_ms": 500, "end_ms": 3500},
+    )
+    assert res_overlap_upd.status_code == 422
+
+    # 4. Overlapping create -> 422
+    res_overlap_create = await async_client.post(
+        f"/api/v1/clips/{clip_id}/subtitles/events",
+        json={"start_ms": 2800, "end_ms": 4000, "text": "Overlapping event"},
+    )
+    assert res_overlap_create.status_code == 422
+
+    # 5. Overlapping batch update -> 422
+    res_overlap_batch = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/batch",
+        json={
+            "events": [
+                {"id": ev1_id, "start_ms": 500, "end_ms": 3200, "text": "One"},
+                {"id": ev2_id, "start_ms": 3000, "end_ms": 5500, "text": "Two"},
+            ]
+        },
+    )
+    assert res_overlap_batch.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_invalid_event_ownership_rejected(async_client: AsyncClient, setup_clip_with_subtitles):
+    """Phase 18.5.1: Operations with an event ID owned by a different clip fail cleanly with 404."""
+    data = setup_clip_with_subtitles
+    foreign_event_id = data["ev1_id"]
+    other_clip_id = str(uuid.uuid4())
+
+    # Create a second clip + track owned by another clip
+    async with AsyncSessionLocal() as session:
+        other_clip = Clip(
+            id=other_clip_id,
+            video_id=data["video_id"],
+            title="Foreign Clip",
+            start_ms=0,
+            end_ms=10000,
+            duration_ms=10000,
+            aspect_ratio_mode="BLUR_PAD",
+            conversion_mode="BLUR_PAD",
+            status="READY",
+        )
+        other_track = SubtitleTrack(
+            id=str(uuid.uuid4()),
+            clip_id=other_clip_id,
+            transcript_id=data["transcript_id"],
+            preset_name="MINIMAL",
+            is_enabled=True,
+            is_active=True,
+            compile_status="DRAFT",
+        )
+        session.add(other_clip)
+        session.add(other_track)
+        await session.commit()
+
+    res_upd = await async_client.put(
+        f"/api/v1/clips/{other_clip_id}/subtitles/events/{foreign_event_id}",
+        json={"text": "Hijacked"},
+    )
+    assert res_upd.status_code == 404
+
+    res_del = await async_client.delete(
+        f"/api/v1/clips/{other_clip_id}/subtitles/events/{foreign_event_id}"
+    )
+    assert res_del.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_batch_replace_all_reconciles_full_track(async_client: AsyncClient, setup_clip_with_subtitles):
+    """Phase 18.5.1: replace_all=True creates new draft IDs, updates existing, deletes omitted."""
+    data = setup_clip_with_subtitles
+    clip_id = data["clip_id"]
+    ev1_id = data["ev1_id"]
+    new_draft_id = str(uuid.uuid4())
+
+    res = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/batch",
+        json={
+            "replace_all": True,
+            "events": [
+                {"id": ev1_id, "start_ms": 500, "end_ms": 2000, "text": "Kept and Edited"},
+                {"id": new_draft_id, "start_ms": 2500, "end_ms": 4500, "text": "Draft Created Locally"},
+            ],
+        },
+    )
+    assert res.status_code == 200
+    trk = res.json()
+    assert trk["event_count"] == 2
+    assert trk["compile_status"] == "COMPILED"
+    assert [e["sequence_index"] for e in trk["events"]] == [0, 1]
+    assert trk["events"][0]["text"] == "Kept and Edited"
+    assert trk["events"][1]["id"] == new_draft_id
+    assert trk["events"][1]["text"] == "Draft Created Locally"
+
+
+@pytest.mark.asyncio
+async def test_db_and_ass_rollback_on_failure_paths(
+    async_client: AsyncClient, setup_clip_with_subtitles, monkeypatch
+):
+    """Phase 18.5.1: Simulates ASS compile failure, temp write failure, os.replace failure,
+    and DB commit failure — guaranteeing DB and disk .ass remain consistent without silent drift.
+    """
+    from backend.app.services.subtitles.ass_generator import AssDocumentError
+    from backend.app.services.subtitles.ass_storage import read_ass_file
+    import backend.app.services.subtitles.event_service as event_service_mod
+    import backend.app.services.subtitles.ass_storage as ass_storage_mod
+
+    data = setup_clip_with_subtitles
+    clip_id = data["clip_id"]
+    ev1_id = data["ev1_id"]
+
+    # First ensure initial baseline ASS file exists on disk
+    res_init = await async_client.get(f"/api/v1/clips/{clip_id}/subtitles.ass")
+    assert res_init.status_code == 200
+    baseline_ass = read_ass_file(clip_id)
+    assert baseline_ass is not None
+    assert "Welcome" in baseline_ass
+
+    # 1. ASS compilation failure -> rolls back DB & leaves disk .ass untouched
+    def _fail_compile(*args, **kwargs):
+        raise AssDocumentError("Simulated ASS generator failure")
+
+    monkeypatch.setattr(event_service_mod, "generate_ass_document", _fail_compile)
+    res_compile_fail = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/{ev1_id}",
+        json={"text": "Should Rollback Compile Fail"},
+    )
+    assert res_compile_fail.status_code == 500
+    monkeypatch.undo()
+
+    trk_after = (await async_client.get(f"/api/v1/clips/{clip_id}/subtitles")).json()
+    assert trk_after["events"][0]["text"] == "Welcome to Clipsly"
+    assert read_ass_file(clip_id) == baseline_ass
+
+    # 2. Temporary file write failure -> rolls back DB & leaves disk .ass untouched
+    def _fail_stage(*args, **kwargs):
+        raise OSError("Simulated disk full writing temp ASS")
+
+    monkeypatch.setattr(event_service_mod, "stage_ass_temp_file", _fail_stage)
+    res_stage_fail = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/{ev1_id}",
+        json={"text": "Should Rollback Temp Write Fail"},
+    )
+    assert res_stage_fail.status_code == 500
+    monkeypatch.undo()
+
+    trk_after = (await async_client.get(f"/api/v1/clips/{clip_id}/subtitles")).json()
+    assert trk_after["events"][0]["text"] == "Welcome to Clipsly"
+    assert read_ass_file(clip_id) == baseline_ass
+
+    # 3. Atomic os.replace failure -> rolls back DB & cleans up scratch & leaves disk .ass untouched
+    def _fail_replace(*args, **kwargs):
+        raise PermissionError("Simulated Windows lock during os.replace")
+
+    monkeypatch.setattr(ass_storage_mod.os, "replace", _fail_replace)
+    res_replace_fail = await async_client.put(
+        f"/api/v1/clips/{clip_id}/subtitles/events/{ev1_id}",
+        json={"text": "Should Rollback Replace Fail"},
+    )
+    assert res_replace_fail.status_code == 500
+    monkeypatch.undo()
+
+    trk_after = (await async_client.get(f"/api/v1/clips/{clip_id}/subtitles")).json()
+    assert trk_after["events"][0]["text"] == "Welcome to Clipsly"
+    assert read_ass_file(clip_id) == baseline_ass
+
+    # 4. DB commit failure AFTER os.replace -> compensatory rollback restores previous .ass on disk
+    async with AsyncSessionLocal() as session:
+        async def _fail_commit():
+            raise RuntimeError("Simulated SQLite database commit failure")
+
+        monkeypatch.setattr(session, "commit", _fail_commit)
+        with pytest.raises(RuntimeError):
+            await event_service_mod.update_subtitle_event(
+                session=session,
+                clip_id=clip_id,
+                event_id=ev1_id,
+                text="Should Trigger Compensatory ASS Restore",
+                recompile=True,
+            )
+        monkeypatch.undo()
+
+    trk_after = (await async_client.get(f"/api/v1/clips/{clip_id}/subtitles")).json()
+    assert trk_after["events"][0]["text"] == "Welcome to Clipsly"
+    assert read_ass_file(clip_id) == baseline_ass

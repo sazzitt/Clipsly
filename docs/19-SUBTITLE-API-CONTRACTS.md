@@ -429,7 +429,7 @@ Clears custom style overrides on the active subtitle track, restoring preset def
 ---
 
 ### 3.13 `POST /api/v1/clips/{clip_id}/subtitles/events`
-Creates a new subtitle event in the clip's active track, distributes word timestamps, re-indexes sequence ordering, and atomically recompiles the ASS document.
+Creates a new subtitle event in the clip's active track, distributes word timestamps, re-indexes sequence ordering, and stages ASS recompilation.
 
 - **Request Body:**
   ```json
@@ -440,13 +440,13 @@ Creates a new subtitle event in the clip's active track, distributes word timest
     "style_name": "Default"
   }
   ```
-- **Validation:** $0 \le \text{start\_ms} < \text{end\_ms} \le \text{clip.duration\_ms}$, $\text{duration} \ge 50\text{ms}$. Non-empty text.
-- **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
+- **Validation:** $0 \le \text{start\_ms} < \text{end\_ms} \le \text{clip.duration\_ms}$, $\text{duration} \ge 50\text{ms}$, non-overlapping with existing events, non-empty text.
+- **Response Status:** `201 Created` (Serialized `SubtitleTrackResponse`)
 
 ---
 
 ### 3.14 `PUT /api/v1/clips/{clip_id}/subtitles/events/{event_id}`
-Updates the text, start time, end time, and/or word breakdown for an existing subtitle event, and atomically recompiles the ASS document.
+Updates the text, start time, end time, and/or word breakdown for an existing subtitle event owned by `{clip_id}`, validates non-overlap, and stages ASS recompilation.
 
 - **Request Body:**
   ```json
@@ -461,14 +461,14 @@ Updates the text, start time, end time, and/or word breakdown for an existing su
 ---
 
 ### 3.15 `DELETE /api/v1/clips/{clip_id}/subtitles/events/{event_id}`
-Deletes an event from the active subtitle track, deterministically re-indexes the remaining events ($0, 1, 2, ...$), and atomically recompiles the ASS document.
+Deletes an event from the active subtitle track, deterministically re-indexes the remaining events ($0, 1, 2, \dots$), and stages ASS recompilation.
 
 - **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
 
 ---
 
 ### 3.16 `POST /api/v1/clips/{clip_id}/subtitles/events/{event_id}/split`
-Splits an existing event into two consecutive events at the specified split timestamp, proportionally splitting or interpolating word timings, and atomically recompiles the ASS document.
+Splits an existing event into two consecutive events at the specified split timestamp, preserving or proportionally interpolating word timings, and stages ASS recompilation.
 
 - **Request Body:**
   ```json
@@ -484,7 +484,7 @@ Splits an existing event into two consecutive events at the specified split time
 ---
 
 ### 3.17 `POST /api/v1/clips/{clip_id}/subtitles/events/merge`
-Merges two or more consecutive, adjacent subtitle events into a single consolidated event, concatenating text and preserving word timing arrays, and atomically recompiles the ASS document.
+Merges two or more consecutive, adjacent subtitle events into a single consolidated event, concatenating text and preserving word timing arrays, and stages ASS recompilation.
 
 - **Request Body:**
   ```json
@@ -492,23 +492,25 @@ Merges two or more consecutive, adjacent subtitle events into a single consolida
     "event_ids": ["ev-id-1", "ev-id-2"]
   }
   ```
-- **Validation:** All specified events must exist in the active track and must be strictly adjacent in sequence.
+- **Validation:** Unique event IDs (`422` if duplicates), all belonging to `{clip_id}` (`404` otherwise), strictly adjacent in sequence (`422` if non-adjacent).
 - **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
 
 ---
 
 ### 3.18 `PUT /api/v1/clips/{clip_id}/subtitles/events/batch`
-Atomically updates timings or texts for multiple events within a single database transaction, re-indexes, and atomically recompiles the ASS document.
+Updates multiple events or reconciles the full subtitle track (`replace_all: true`) within a single DB transaction + staged ASS write & compensatory rollback protocol.
 
 - **Request Body:**
   ```json
   {
+    "replace_all": true,
     "events": [
       { "id": "ev-1", "start_ms": 500, "end_ms": 2500, "text": "Batch text 1" },
       { "id": "ev-2", "start_ms": 2600, "end_ms": 5000, "text": "Batch text 2" }
     ]
   }
   ```
+- **Validation:** Rejects duplicate event IDs (`422`), invalid bounds/overlaps (`422`), and unowned event IDs when `replace_all=false` (`404`). When `replace_all=true`, newly drafted IDs are inserted, existing events updated in place, and omitted events removed cleanly.
 - **Response Status:** `200 OK` (Serialized `SubtitleTrackResponse`)
 
 ---

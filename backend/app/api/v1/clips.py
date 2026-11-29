@@ -794,16 +794,16 @@ async def get_clip_subtitles(
     if not track:
         raise NotFoundError(f"No active subtitle track found for clip '{clip_id}'. Please generate subtitles first.")
 
-    # Check if compiled file exists on disk, compile if missing
+    # Check if compiled file exists on disk and track is COMPILED; compile otherwise
     ass_content = read_ass_file(clip_id)
-    if not ass_content:
+    if not ass_content or track.compile_status != "COMPILED":
         await compile_and_save_ass_for_clip(session=db, clip_id=clip_id)
         ass_content = read_ass_file(clip_id)
 
     if not ass_content:
         raise AppException(
-            message=f"Failed to retrieve or compile ASS subtitle document for clip '{clip_id}'.",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to retrieve or compile ASS subtitle document for clip '{clip_id}'.",
             error_code="SUBTITLE_COMPILATION_FAILED",
         )
 
@@ -904,8 +904,8 @@ async def update_clip_subtitle_style(
         except Exception as e:
             logger.error("Failed to recompile ASS document for clip %s: %s", clip_id, e)
             raise AppException(
-                message=f"Failed to compile ASS subtitle document: {e}",
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=f"Failed to compile ASS subtitle document: {e}",
                 error_code="SUBTITLE_COMPILATION_FAILED",
             )
 
@@ -960,8 +960,8 @@ async def reset_clip_subtitle_style(
     except Exception as e:
         logger.error("Failed to recompile ASS document for clip %s on reset: %s", clip_id, e)
         raise AppException(
-            message=f"Failed to recompile ASS document on style reset: {e}",
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to recompile ASS document on style reset: {e}",
             error_code="SUBTITLE_COMPILATION_FAILED",
         )
 
@@ -979,7 +979,22 @@ async def reset_clip_subtitle_style(
     )
 
 
-# --- Subtitle Event Interactive Editing Endpoints (Phase 18.5) ---
+# --- Subtitle Event Interactive Editing Endpoints (Phase 18.5 / 18.5.1) ---
+
+def _handle_subtitle_mutation_error(exc: Exception) -> None:
+    """Normalizes domain and compilation errors from subtitle event mutations."""
+    if isinstance(exc, AppException):
+        raise exc
+    if isinstance(exc, SubtitleValidationError):
+        raise ValidationError(str(exc))
+    if isinstance(exc, (AssDocumentError, OSError, ValueError)):
+        raise AppException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Subtitle mutation failed during ASS compilation or persistence: {exc}",
+            error_code="SUBTITLE_COMPILATION_FAILED",
+        )
+    raise exc
+
 
 @router.post(
     "/{clip_id}/subtitles/events",
@@ -992,20 +1007,21 @@ async def create_clip_subtitle_event(
     payload: SubtitleEventCreateRequest,
     db: AsyncSession = Depends(get_database),
 ):
-    """Creates a new subtitle event and atomically recompiles ASS document."""
+    """Creates a new subtitle event and stages compiled ASS document."""
     try:
-        track, new_event = await create_subtitle_event(
+        track, _ = await create_subtitle_event(
             session=db,
             clip_id=clip_id,
             start_ms=payload.start_ms,
             end_ms=payload.end_ms,
             text=payload.text,
             style_name=payload.style_name,
+            words=payload.words,
             recompile=True,
         )
         return _serialize_subtitle_track(track)
-    except (ValidationError, SubtitleValidationError) as e:
-        raise ValidationError(str(e))
+    except Exception as exc:
+        _handle_subtitle_mutation_error(exc)
 
 
 @router.post(
@@ -1019,42 +1035,43 @@ async def merge_clip_subtitle_events(
     payload: SubtitleEventsMergeRequest,
     db: AsyncSession = Depends(get_database),
 ):
-    """Merges adjacent events and atomically recompiles ASS document."""
+    """Merges adjacent events and stages compiled ASS document."""
     try:
-        track, merged_ev = await merge_subtitle_events(
+        track, _ = await merge_subtitle_events(
             session=db,
             clip_id=clip_id,
             event_ids=payload.event_ids,
             recompile=True,
         )
         return _serialize_subtitle_track(track)
-    except (ValidationError, SubtitleValidationError) as e:
-        raise ValidationError(str(e))
+    except Exception as exc:
+        _handle_subtitle_mutation_error(exc)
 
 
 @router.put(
     "/{clip_id}/subtitles/events/batch",
     status_code=status.HTTP_200_OK,
     summary="Batch Update Subtitle Events",
-    description="Atomically updates timings or texts for multiple events in a single transaction.",
+    description="Atomically updates or reconciles multiple subtitle events in a single transaction.",
 )
 async def batch_update_clip_subtitle_events(
     clip_id: str,
     payload: SubtitleEventsBatchUpdateRequest,
     db: AsyncSession = Depends(get_database),
 ):
-    """Updates multiple events in a single transaction and atomically recompiles ASS."""
+    """Updates or reconciles multiple events in a single transaction and stages ASS."""
     try:
         updates = [item.model_dump() for item in payload.events]
         track = await batch_update_subtitle_events(
             session=db,
             clip_id=clip_id,
             event_updates=updates,
+            replace_all=payload.replace_all,
             recompile=True,
         )
         return _serialize_subtitle_track(track)
-    except (ValidationError, SubtitleValidationError) as e:
-        raise ValidationError(str(e))
+    except Exception as exc:
+        _handle_subtitle_mutation_error(exc)
 
 
 @router.put(
@@ -1069,9 +1086,9 @@ async def update_clip_subtitle_event(
     payload: SubtitleEventUpdateRequest,
     db: AsyncSession = Depends(get_database),
 ):
-    """Updates a subtitle event and atomically recompiles ASS document."""
+    """Updates a subtitle event and stages compiled ASS document."""
     try:
-        track, updated_event = await update_subtitle_event(
+        track, _ = await update_subtitle_event(
             session=db,
             clip_id=clip_id,
             event_id=event_id,
@@ -1083,8 +1100,8 @@ async def update_clip_subtitle_event(
             recompile=True,
         )
         return _serialize_subtitle_track(track)
-    except (ValidationError, SubtitleValidationError) as e:
-        raise ValidationError(str(e))
+    except Exception as exc:
+        _handle_subtitle_mutation_error(exc)
 
 
 @router.delete(
@@ -1098,14 +1115,17 @@ async def delete_clip_subtitle_event(
     event_id: str,
     db: AsyncSession = Depends(get_database),
 ):
-    """Deletes an event and atomically recompiles ASS document."""
-    track = await delete_subtitle_event(
-        session=db,
-        clip_id=clip_id,
-        event_id=event_id,
-        recompile=True,
-    )
-    return _serialize_subtitle_track(track)
+    """Deletes an event and stages compiled ASS document."""
+    try:
+        track = await delete_subtitle_event(
+            session=db,
+            clip_id=clip_id,
+            event_id=event_id,
+            recompile=True,
+        )
+        return _serialize_subtitle_track(track)
+    except Exception as exc:
+        _handle_subtitle_mutation_error(exc)
 
 
 @router.post(
@@ -1120,9 +1140,9 @@ async def split_clip_subtitle_event(
     payload: SubtitleEventSplitRequest,
     db: AsyncSession = Depends(get_database),
 ):
-    """Splits an event at split_ms and atomically recompiles ASS document."""
+    """Splits an event at split_ms and stages compiled ASS document."""
     try:
-        track, ev1, ev2 = await split_subtitle_event(
+        track, _, _ = await split_subtitle_event(
             session=db,
             clip_id=clip_id,
             event_id=event_id,
@@ -1132,7 +1152,7 @@ async def split_clip_subtitle_event(
             recompile=True,
         )
         return _serialize_subtitle_track(track)
-    except (ValidationError, SubtitleValidationError) as e:
-        raise ValidationError(str(e))
+    except Exception as exc:
+        _handle_subtitle_mutation_error(exc)
 
 
