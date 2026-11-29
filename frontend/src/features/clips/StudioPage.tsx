@@ -13,6 +13,10 @@ import {
   Pause,
   Volume2,
   VolumeX,
+  Film,
+  Sparkles,
+  CheckCircle2,
+  Eye,
 } from "lucide-react";
 import { PageContainer } from "../../components/layout/PageContainer";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../../components/ui/card";
@@ -23,7 +27,7 @@ import { Progress } from "../../components/ui/progress";
 import { EntityStatusBadge } from "../../components/management";
 import { api, ClipslyApiError } from "../../services/api";
 import { useToast } from "../../hooks/useToast";
-import { Clip, ProcessingJob } from "../../types/api";
+import { Clip, ExportJob, ProcessingJob } from "../../types/api";
 import { GenerateClipModal } from "./components/GenerateClipModal";
 import {
   SubtitleLiveOverlay,
@@ -54,6 +58,13 @@ export const StudioPage: React.FC = () => {
   const [activeJob, setActiveJob] = useState<ProcessingJob | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
   const [showRegenerateModal, setShowRegenerateModal] = useState<boolean>(false);
+
+  // Phase 18.6 Subtitle burn-in & MP4 export tracking
+  const [activeExport, setActiveExport] = useState<ExportJob | null>(null);
+  const [isTriggeringExport, setIsTriggeringExport] = useState<boolean>(false);
+  const [isCancellingExport, setIsCancellingExport] = useState<boolean>(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [previewBurnedExport, setPreviewBurnedExport] = useState<boolean>(false);
 
   // Video element & container refs
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -93,6 +104,25 @@ export const StudioPage: React.FC = () => {
         if (matchingJob) {
           setActiveJob(matchingJob);
         }
+      }
+
+      // Load latest subtitle burn-in export for this clip (non-blocking)
+      try {
+        if (typeof api.exports?.list === "function") {
+          const expRes = await api.exports.list({
+            clip_id: clipId,
+            limit: 1,
+            sort_by: "created_at",
+            order: "desc",
+          });
+          if (expRes?.items?.length > 0) {
+            setActiveExport(expRes.items[0]);
+          } else {
+            setActiveExport(null);
+          }
+        }
+      } catch {
+        // Export history lookup should not block clip inspection in Studio
       }
     } catch (err: unknown) {
       const msg =
@@ -149,6 +179,39 @@ export const StudioPage: React.FC = () => {
 
     return () => clearInterval(interval);
   }, [clip, toast, reloadTrack]);
+
+  // Poll active subtitle burn-in export job progress
+  useEffect(() => {
+    if (!activeExport || (activeExport.status !== "QUEUED" && activeExport.status !== "RENDERING")) {
+      return;
+    }
+
+    const interval = setInterval(async () => {
+      try {
+        const updatedExport = await api.exports.get(activeExport.id);
+        setActiveExport(updatedExport);
+
+        if (updatedExport.status === "COMPLETED") {
+          setExportError(null);
+          toast({
+            title: "Subtitled MP4 Ready",
+            description: `Burn-in render completed via ${updatedExport.encoder}.`,
+          });
+        } else if (updatedExport.status === "FAILED") {
+          setExportError(updatedExport.error_message || "Subtitle burn-in render failed.");
+          toast({
+            title: "Burn-In Render Failed",
+            description: updatedExport.error_message || "FFmpeg subtitle burn-in failed.",
+            variant: "destructive",
+          });
+        }
+      } catch (err) {
+        console.warn("Export polling error in Studio:", err);
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, [activeExport, toast]);
 
   // High-resolution requestAnimationFrame playback clock active ONLY while video plays
   useEffect(() => {
@@ -311,6 +374,70 @@ export const StudioPage: React.FC = () => {
     }
   };
 
+  // Trigger FFmpeg subtitle burn-in render for this clip
+  const handleTriggerBurnInExport = async () => {
+    if (!clipId) return;
+    setIsTriggeringExport(true);
+    setExportError(null);
+    setPreviewBurnedExport(false);
+    try {
+      const res = await api.exports.renderClip(clipId, {});
+      setActiveExport(res.export);
+      toast({
+        title: "Burn-In Render Queued",
+        description: `Queued subtitle burn-in (${res.encoder}).`,
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof ClipslyApiError
+          ? err.detail
+          : err instanceof Error
+          ? err.message
+          : "Failed to queue subtitle burn-in render.";
+      setExportError(msg);
+      toast({
+        title: "Render Rejected",
+        description: msg,
+        variant: "destructive",
+      });
+    } finally {
+      setIsTriggeringExport(false);
+    }
+  };
+
+  // Cancel active or queued burn-in render
+  const handleCancelBurnInExport = async () => {
+    if (!activeExport) return;
+    setIsCancellingExport(true);
+    try {
+      const res = await api.exports.cancel(activeExport.id);
+      if (res.export) {
+        setActiveExport(res.export);
+      } else {
+        setActiveExport((prev) => (prev ? { ...prev, status: "CANCELLED" } : null));
+      }
+      toast({
+        title: "Render Cancelled",
+        description: "Subtitle burn-in export job was cancelled.",
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof ClipslyApiError
+          ? err.detail
+          : err instanceof Error
+          ? err.message
+          : "Failed to cancel burn-in export.";
+      setExportError(msg);
+      toast({
+        title: "Cancel Failed",
+        description: msg,
+        variant: "destructive",
+      });
+    } finally {
+      setIsCancellingExport(false);
+    }
+  };
+
   // Global Keyboard shortcuts: Space for play/pause, Ctrl+Z for undo, Ctrl+Y for redo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -340,6 +467,26 @@ export const StudioPage: React.FC = () => {
   const streamUrl = clipId ? api.clips.getStreamUrl(clipId) : "";
   const downloadUrl = clipId ? api.clips.getDownloadUrl(clipId) : "";
   const assUrl = clipId ? api.subtitles.getAssUrl(clipId) : "";
+  const burnedReady = Boolean(activeExport && activeExport.status === "COMPLETED");
+  const burnedStreamUrl =
+    burnedReady && activeExport && activeExport.file_exists !== false
+      ? api.exports.getStreamUrl(activeExport.id)
+      : "";
+  const burnedDownloadUrl =
+    burnedReady && activeExport ? api.exports.getDownloadUrl(activeExport.id) : "";
+  const activeVideoSrc = previewBurnedExport && burnedStreamUrl ? burnedStreamUrl : streamUrl;
+  const isExportActive = Boolean(
+    activeExport && (activeExport.status === "QUEUED" || activeExport.status === "RENDERING")
+  );
+  const canRenderBurnedMp4 = Boolean(
+    clip?.status === "COMPLETED" &&
+      subtitles.track &&
+      subtitles.track.is_enabled &&
+      subtitles.track.compile_status === "COMPILED" &&
+      !subtitles.hasUnsavedChanges &&
+      !isExportActive &&
+      !isTriggeringExport
+  );
 
   // Neighbor bounds and adjacency for selected event
   const selectedEventIdx = subtitles.events.findIndex((e) => e.id === subtitles.selectedEventId);
@@ -422,7 +569,7 @@ export const StudioPage: React.FC = () => {
                   >
                     <video
                       ref={videoRef}
-                      key={streamUrl}
+                      key={activeVideoSrc}
                       playsInline
                       preload="metadata"
                       onTimeUpdate={handleTimeUpdate}
@@ -439,18 +586,20 @@ export const StudioPage: React.FC = () => {
                         setPlaybackErrorMessage("Failed to decode vertical video stream.");
                       }}
                     >
-                      <source src={streamUrl} type="video/mp4" />
+                      <source src={activeVideoSrc} type="video/mp4" />
                       Your browser does not support HTML5 MP4 video playback.
                     </video>
 
-                    {/* Live Synchronized Subtitle Overlay */}
-                    <SubtitleLiveOverlay
-                      events={subtitles.events}
-                      currentTimeMs={subtitles.currentTimeMs}
-                      styleConfig={subtitles.styleConfig}
-                      containerWidth={containerDimensions.width}
-                      containerHeight={containerDimensions.height}
-                    />
+                    {/* Live Synchronized Subtitle Overlay (hidden when inspecting burned-in MP4) */}
+                    {!(previewBurnedExport && burnedStreamUrl) && (
+                      <SubtitleLiveOverlay
+                        events={subtitles.events}
+                        currentTimeMs={subtitles.currentTimeMs}
+                        styleConfig={subtitles.styleConfig}
+                        containerWidth={containerDimensions.width}
+                        containerHeight={containerDimensions.height}
+                      />
+                    )}
 
                     {isPlaybackError && (
                       <div className="absolute inset-0 bg-black/85 flex flex-col items-center justify-center p-4 text-center space-y-2 z-30">
@@ -645,6 +794,159 @@ export const StudioPage: React.FC = () => {
               trackId={subtitles.track?.id}
               onStyleUpdated={() => subtitles.refreshStyle()}
             />
+
+            {/* Phase 18.6: Final Subtitle Burn-In & Rendered MP4 Export Card */}
+            {clip.status === "COMPLETED" && (
+              <Card data-testid="subtitle-burn-in-card">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Film className="h-4 w-4 text-primary" />
+                      <CardTitle className="text-sm">Subtitle Burn-In Export</CardTitle>
+                    </div>
+                    {activeExport && <EntityStatusBadge status={activeExport.status} />}
+                  </div>
+                  <CardDescription>
+                    Render a permanent 9:16 MP4 with compiled ASS subtitles via FFmpeg/libass.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3 text-xs">
+                  {!subtitles.track ? (
+                    <p className="text-muted-foreground">
+                      Generate or load a subtitle track before burning into MP4.
+                    </p>
+                  ) : !subtitles.track.is_enabled ? (
+                    <p className="text-amber-400">
+                      Subtitles are disabled on the active track. Enable subtitles before burning.
+                    </p>
+                  ) : subtitles.track.compile_status !== "COMPILED" ? (
+                    <p className="text-amber-400">
+                      Subtitle track status is {subtitles.track.compile_status}. Save or compile subtitles first.
+                    </p>
+                  ) : subtitles.hasUnsavedChanges ? (
+                    <p className="text-amber-400" data-testid="unsaved-burn-warning">
+                      Save your subtitle edits before burning so the rendered MP4 uses the latest captions.
+                    </p>
+                  ) : null}
+
+                  {exportError && (
+                    <div
+                      className="p-2.5 rounded-lg border border-rose-500/30 bg-rose-500/10 text-rose-300 flex items-start gap-2"
+                      data-testid="burn-in-error-banner"
+                    >
+                      <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+                      <span className="break-words">{exportError}</span>
+                    </div>
+                  )}
+
+                  {activeExport && isExportActive && (
+                    <div className="space-y-2 p-3 rounded-lg bg-secondary/40 border border-border/60">
+                      <div className="flex items-center justify-between text-muted-foreground font-mono">
+                        <span>
+                          {activeExport.status === "QUEUED" ? "Queued for Render..." : "Burning Subtitles..."}
+                        </span>
+                        <span>{Math.round(activeExport.progress_percent || 0)}%</span>
+                      </div>
+                      <Progress value={activeExport.progress_percent || 0} className="h-2" />
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono">
+                        <span>Encoder: {activeExport.encoder}</span>
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          onClick={handleCancelBurnInExport}
+                          disabled={isCancellingExport}
+                          className="h-7 px-2.5 text-[11px] gap-1"
+                          data-testid="cancel-burn-in-btn"
+                        >
+                          {isCancellingExport ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <StopCircle className="h-3 w-3" />
+                          )}
+                          <span>Cancel Render</span>
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeExport && activeExport.status === "COMPLETED" && (
+                    <div
+                      className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-2"
+                      data-testid="burn-in-completed-panel"
+                    >
+                      <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+                        <CheckCircle2 className="h-4 w-4" />
+                        <span>Verified Subtitled MP4 Ready</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-muted-foreground">
+                        <span>Encoder: <strong className="text-foreground">{activeExport.encoder}</strong></span>
+                        <span>Size: <strong className="text-foreground">{formatBytes(activeExport.file_size_bytes)}</strong></span>
+                        <span>
+                          Render Time:{" "}
+                          <strong className="text-foreground">
+                            {activeExport.render_time_seconds != null
+                              ? `${activeExport.render_time_seconds.toFixed(1)}s`
+                              : "--"}
+                          </strong>
+                        </span>
+                        <span>Resolution: <strong className="text-foreground">{activeExport.resolution}</strong></span>
+                      </div>
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        {burnedDownloadUrl && (
+                          <Button asChild size="sm" className="flex-1 gap-1.5 text-xs" data-testid="download-burned-mp4-btn">
+                            <a href={burnedDownloadUrl} download={activeExport.output_filename}>
+                              <Download className="h-3.5 w-3.5" />
+                              <span>Download Subtitled MP4</span>
+                            </a>
+                          </Button>
+                        )}
+                        {burnedStreamUrl && (
+                          <Button
+                            type="button"
+                            variant={previewBurnedExport ? "secondary" : "outline"}
+                            size="sm"
+                            onClick={() => setPreviewBurnedExport((prev) => !prev)}
+                            className="gap-1.5 text-xs"
+                            data-testid="toggle-burned-preview-btn"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                            <span>{previewBurnedExport ? "Live Overlay" : "Preview Burned"}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {activeExport && activeExport.status === "CANCELLED" && (
+                    <p className="text-amber-400 text-[11px] font-mono">
+                      Last burn-in render was cancelled.
+                    </p>
+                  )}
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleTriggerBurnInExport}
+                    disabled={!canRenderBurnedMp4}
+                    className="w-full gap-1.5 text-xs"
+                    data-testid="trigger-burn-in-btn"
+                  >
+                    {isTriggeringExport ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {isExportActive
+                        ? "Render In Progress..."
+                        : activeExport?.status === "COMPLETED"
+                        ? "Re-Render Subtitled MP4"
+                        : "Burn & Render MP4"}
+                    </span>
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
 
             {/* Clip Specifications Card */}
             <Card>

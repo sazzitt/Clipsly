@@ -16,6 +16,8 @@ import {
   ClipGenerationResponse,
   DashboardSummary,
   ExportJob,
+  ExportTriggerRequest,
+  ExportTriggerResponse,
   FontMetadata,
   FontValidationResult,
   Highlight,
@@ -548,10 +550,31 @@ export const api = {
       return request<PaginatedResponse<ExportJob>>(`/exports${query}`, { method: "GET", signal });
     },
     get: (exportId: string, signal?: AbortSignal) =>
-      request<ExportJob>(`/exports/${exportId}`, { method: "GET", signal }),
+      request<ExportJob>(`/exports/${encodeURIComponent(exportId)}`, { method: "GET", signal }),
+    renderClip: (clipId: string, payload?: ExportTriggerRequest, signal?: AbortSignal) =>
+      request<ExportTriggerResponse>(`/clips/${encodeURIComponent(clipId)}/export`, {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+        signal,
+      }),
+    create: (payload: { clip_id: string; force_cpu?: boolean }, signal?: AbortSignal) =>
+      request<ExportTriggerResponse>("/exports", {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    cancel: (exportId: string, signal?: AbortSignal) =>
+      request<{ success: boolean; id: string; status: string; export?: ExportJob }>(
+        `/exports/${encodeURIComponent(exportId)}/cancel`,
+        { method: "POST", signal }
+      ),
+    getStreamUrl: (exportId: string) =>
+      `${API_BASE_URL}/exports/${encodeURIComponent(exportId)}/stream`,
+    getDownloadUrl: (exportId: string) =>
+      `${API_BASE_URL}/exports/${encodeURIComponent(exportId)}/download`,
     delete: (exportId: string, deleteFile = false, signal?: AbortSignal) =>
       request<{ success: boolean; id: string; file_unlinked?: boolean }>(
-        `/exports/${exportId}?delete_file=${deleteFile}`,
+        `/exports/${encodeURIComponent(exportId)}?delete_file=${deleteFile}`,
         { method: "DELETE", signal }
       ),
   },

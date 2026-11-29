@@ -412,7 +412,17 @@ export interface Clip {
   updated_at?: string | null;
 }
 
-export type ExportStatus = "pending" | "rendering" | "completed" | "failed" | string;
+export type ExportStatus =
+  | "QUEUED"
+  | "RENDERING"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED"
+  | "pending"
+  | "rendering"
+  | "completed"
+  | "failed"
+  | string;
 
 export interface ExportJob {
   id: string;
@@ -434,6 +444,21 @@ export interface ExportJob {
   started_at?: string | null;
   completed_at?: string | null;
   created_at: string;
+}
+
+export interface ExportTriggerRequest {
+  force_cpu?: boolean;
+}
+
+export interface ExportTriggerResponse {
+  job_id: string;
+  export_id: string;
+  clip_id: string;
+  video_id: string;
+  status: ExportStatus;
+  encoder: string;
+  message: string;
+  export: ExportJob;
 }
 
 export interface DashboardCounts {

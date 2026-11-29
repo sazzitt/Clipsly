@@ -2,7 +2,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Depends, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, Query, Request, Response, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -53,6 +53,7 @@ from backend.app.services.subtitles import (
     update_subtitle_event,
     validate_custom_overrides,
 )
+from backend.app.api.v1.exports import ClipExportRenderOptions, trigger_clip_burn_in_export
 from backend.app.models.subtitle_track import SubtitleTrack
 
 router = APIRouter(prefix="/clips", tags=["Clips"])
@@ -297,6 +298,26 @@ async def generate_clip(
         "message": "Clip generation job successfully enqueued.",
         "clip": _serialize_clip(clip, video_filename=video.filename),
     }
+
+
+@router.post(
+    "/{clip_id}/export",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Burn Subtitles & Render Export MP4",
+    description="Validates clip + compiled ASS subtitle track and queues sequential FFmpeg subtitle burn-in export."
+)
+async def export_clip_with_subtitles(
+    clip_id: str,
+    payload: Optional[ClipExportRenderOptions] = Body(default=None),
+    db: AsyncSession = Depends(get_database)
+):
+    """Triggers final MP4 rendering with permanently burned ASS subtitles for a completed clip."""
+    options = payload or ClipExportRenderOptions()
+    return await trigger_clip_burn_in_export(
+        clip_id=clip_id,
+        force_cpu=options.force_cpu,
+        db=db,
+    )
 
 
 @router.get(

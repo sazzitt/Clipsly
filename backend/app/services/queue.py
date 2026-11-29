@@ -84,6 +84,9 @@ class JobQueueManager:
                             elif db_j.job_type == "CLIP_GENERATION":
                                 from backend.app.services.clip_generation import cancel_clip_generation
                                 await cancel_clip_generation(self._current_job_id, session)
+                            elif db_j.job_type == "SUBTITLE_BURN_IN":
+                                from backend.app.services.subtitles.burn_service import cancel_burn_in_by_job_id
+                                await cancel_burn_in_by_job_id(self._current_job_id, session)
                 except Exception as e:
                     logger.warning("Error cancelling active job during shutdown: %s", e)
 
@@ -146,6 +149,11 @@ class JobQueueManager:
             from backend.app.services.transcription import _active_jobs as active_transcription_jobs, cancel_transcription
             from backend.app.services.highlight_detection.detector import _active_jobs as active_highlight_jobs, cancel_highlight_detection
             from backend.app.services.clip_generation.generator import _active_processes as active_clip_processes, cancel_clip_generation
+            from backend.app.services.subtitles.burn_service import (
+                _active_proc_job_to_export as active_burn_proc_jobs,
+                cancel_burn_in_by_job_id,
+                mark_queued_burn_in_cancelled,
+            )
 
             # Case 1: Job is currently executing (either tracked by queue or in active processes/jobs)
             if (
@@ -154,6 +162,7 @@ class JobQueueManager:
                 or job_id in active_transcription_jobs
                 or job_id in active_highlight_jobs
                 or job_id in active_clip_processes
+                or job_id in active_burn_proc_jobs
             ):
                 logger.info("Cancelling actively executing job %s", job_id)
                 self._queued_video_ids.discard(job.video_id)
@@ -165,6 +174,8 @@ class JobQueueManager:
                     return await cancel_highlight_detection(job_id, db)
                 elif job.job_type == "CLIP_GENERATION":
                     return await cancel_clip_generation(job_id, db)
+                elif job.job_type == "SUBTITLE_BURN_IN":
+                    return await cancel_burn_in_by_job_id(job_id, db)
                 else:
                     job.status = "CANCELLED"
                     job.current_step = "Cancelled by user"
@@ -176,6 +187,9 @@ class JobQueueManager:
             logger.info("Marking queued job %s as cancelled before execution", job_id)
             self._cancelled_job_ids.add(job_id)
             self._queued_video_ids.discard(job.video_id)
+
+            if job.job_type == "SUBTITLE_BURN_IN":
+                await mark_queued_burn_in_cancelled(job_id, db)
 
             job.status = "CANCELLED"
             job.current_step = "Cancelled while queued"

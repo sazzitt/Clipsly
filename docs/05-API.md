@@ -736,59 +736,67 @@ data: {"gpu_vram_used_mb":1120,"gpu_vram_free_mb":2976,"cpu_load":24.0}
 
 ---
 
-## 10. Module G: Export & NVENC Video Rendering
+## 10. Module G: Export & Subtitle Burn-In Rendering (`/exports` & `/clips/{clip_id}/export`)
 
-### 10.1 `POST /api/v1/clips/{clip_id}/export`
-- **Purpose:** Enqueues an NVENC hardware-accelerated video rendering job.
-- **Request Body (`ExportCreateRequest`):**
-  ```json
-  {
-    "resolution": "1080x1920",
-    "fps": 30.0,
-    "encoder_preference": "h264_nvenc"
-  }
-  ```
+### 10.1 `POST /api/v1/clips/{clip_id}/export` & `POST /api/v1/exports`
+- **Purpose:** Validates clip completion and compiled ASS subtitles, creates `ExportJob` + sequential `ProcessingJob` (`SUBTITLE_BURN_IN`), and queues FFmpeg `libass` subtitle burn-in rendering with runtime `h264_nvenc` / `libx264` detection.
+- **Request Body:**
+  - On `/clips/{clip_id}/export` (optional JSON): `{"force_cpu": false}`
+  - On `/exports` (required JSON): `{"clip_id": "<uuid>", "force_cpu": false}`
 - **Response Status:** `202 Accepted`.
-- **Response Schema (`ExportJobResponse`):**
+- **Response Schema (`ExportTriggerResponse`):**
   ```json
   {
-    "id": "exp_1a2b3c4d",
+    "job_id": "proc_uuid",
+    "export_id": "exp_uuid",
     "clip_id": "clip_5e6f7g8h",
     "video_id": "e4b2d188...",
     "status": "QUEUED",
-    "progress_percent": 0.0,
-    "output_filename": "The_Biggest_Creator_Mistake_clip_01.mp4",
-    "created_at": "2026-11-22T13:45:00Z"
+    "encoder": "libx264",
+    "message": "Subtitle burn-in export job successfully enqueued.",
+    "export": {
+      "id": "exp_uuid",
+      "clip_id": "clip_5e6f7g8h",
+      "video_id": "e4b2d188...",
+      "output_filename": "The_Biggest_Creator_Mistake_exp_uuid_subtitled.mp4",
+      "output_path": "storage/exports/exp_uuid.mp4",
+      "resolution": "1080x1920",
+      "fps": 30.0,
+      "encoder": "libx264",
+      "status": "QUEUED",
+      "progress_percent": 0.0,
+      "file_exists": false
+    }
   }
   ```
 
 ### 10.2 `GET /api/v1/exports/{export_id}`
-- **Purpose:** Checks real-time export progress, render speed, and file metrics.
+- **Purpose:** Checks real-time export status (`QUEUED`, `RENDERING`, `COMPLETED`, `FAILED`, `CANCELLED`), progress percentage, encoder backend, render duration, and verified file presence (`file_exists` only `true` once `COMPLETED` and non-empty on disk).
 - **Response Status:** `200 OK`.
 
 ### 10.3 `GET /api/v1/exports`
-- **Purpose:** Lists all finished export files with download URLs.
+- **Purpose:** Lists export records with pagination, search, sorting, and filters (`clip_id`, `video_id`, `status`).
 - **Response Status:** `200 OK`.
 
-### 10.4 `GET /api/v1/exports/{export_id}/download`
-- **Purpose:** Streams the rendered 1080x1920 MP4 video file for browser download.
-- **Headers:** `Content-Disposition: attachment; filename="The_Biggest_Creator_Mistake_clip_01.mp4"`.
-- **Response Status:** `200 OK`.
+### 10.4 `GET /api/v1/exports/{export_id}/stream`
+- **Purpose:** Streams the validated burned-subtitle 1080x1920 MP4 with HTTP 200 / `206 Partial Content` byte-range support. Strictly blocked (`409 Conflict`) unless `status == "COMPLETED"`.
+- **Response Status:** `200 OK` / `206 Partial Content`.
 
-### 10.5 `POST /api/v1/exports/{export_id}/reveal`
-- **Purpose:** Triggers Windows File Explorer to open and select the exported MP4 file on disk.
+### 10.5 `GET /api/v1/exports/{export_id}/download`
+- **Purpose:** Serves the validated rendered MP4 as an attachment download. Strictly blocked (`409 Conflict`) unless `status == "COMPLETED"`.
+- **Headers:** `Content-Disposition: attachment; filename="<output_filename>"`.
 - **Response Status:** `200 OK`.
 
 ### 10.6 `POST /api/v1/exports/{export_id}/cancel`
-- **Purpose:** Cancels an active NVENC render job and terminates the FFmpeg subprocess.
-- **Response Status:** `200 OK`.
+- **Purpose:** Cancels a `QUEUED` or `RENDERING` export job, terminates active FFmpeg subprocesses, removes temporary `.tmp.mp4` artifacts, and marks linked `ExportJob` and `ProcessingJob` `CANCELLED`.
+- **Response Status:** `200 OK` (`409 Conflict` if already terminal).
 
 ### 10.7 `DELETE /api/v1/exports/{export_id}`
-- **Purpose:** Deletes an export record from the database and optionally removes the rendered MP4 file from disk.
+- **Purpose:** Deletes an export record from the database (`409 Conflict` while active `QUEUED`/`RENDERING`) and optionally removes the rendered MP4 file from `storage/exports/`.
 - **Query Parameter:**
-  - `delete_file`: `bool = false` (When true, unlinks the rendered MP4 file in `storage/exports/`).
+  - `delete_file`: `bool = false` (When true, unlinks the rendered MP4 file if within workspace storage).
 - **Response Status:** `200 OK` with JSON envelope: `{"success": true, "id": str, "file_unlinked": bool}`.
-- **Errors:** `404 Not Found`.
+- **Errors:** `404 Not Found`, `409 Conflict`.
 
 ---
 

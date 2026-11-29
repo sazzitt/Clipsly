@@ -158,12 +158,16 @@ async def test_clips_lifecycle(async_client: AsyncClient):
 
 @pytest.mark.asyncio
 async def test_exports_endpoints(async_client: AsyncClient):
-    """Verifies export job queries and honest 501 on render trigger."""
+    """Verifies export job queries and Phase 18.6 export trigger validation."""
     res = await async_client.get("/api/v1/exports")
     assert res.status_code == 200
     data = res.json()
     assert "items" in data
 
-    res = await async_client.post("/api/v1/exports")
-    assert res.status_code == 501
-    assert "Phase 16" in res.json()["detail"]
+    # Missing required body fails validation instead of 501 stub
+    res = await async_client.post("/api/v1/exports", json={})
+    assert res.status_code == 422
+
+    # Missing clip export returns 404
+    res = await async_client.post(f"/api/v1/clips/{uuid.uuid4()}/export", json={})
+    assert res.status_code == 404

@@ -282,4 +282,36 @@ Because SQLite and the Windows NTFS filesystem do not share a two-phase distribu
 4. **Atomic Replacement & Compensatory Rollback:** Snapshot existing destination `.ass` content, atomically replace the destination via `os.replace` (`commit_staged_ass_file`), and commit the DB transaction (`compile_status='COMPILED'`). If `os.replace` fails, DB rolls back cleanly leaving both DB and disk untouched. If `session.commit()` fails after replacement, DB rolls back and compensatory disk recovery restores the snapshotted `.ass` content (or deletes a newly created file).
 5. **Immutable Transcripts:** Source `transcripts` and `transcript_segments` remain strictly read-only.
 
+---
+
+## 10. FFmpeg/libass Subtitle Burn-In & Render Integration (Phase 18.6)
+
+### 10.1 Burn-In Pipeline Architecture (`burn_service.py`)
+
+Phase 18.6 completes Stage 7 by taking an already generated completed vertical clip MP4 (`storage/clips/{clip_id}.mp4`) and its compiled `.ass` document (`storage/subtitles/{clip_id}.ass`) and burning captions permanently via FFmpeg `libass`:
+
+1. **Prerequisite Validation (`validate_burn_in_prerequisites`):**
+   - Verifies `Clip` exists, has `status='COMPLETED'`, has a non-empty MP4 residing within `storage/`, and passes FFprobe stream checks (capturing `width`, `height`, `fps`, `duration_seconds`, and `audio_codec`).
+   - Verifies an active, enabled `SubtitleTrack` exists with `compile_status='COMPILED'`, and that the `.ass` file on disk passes `validate_ass_document`.
+   - Enforces free disk space threshold (`>= 500 MB`) in both `storage/exports/` and `storage/temp/`.
+2. **Sequential Queue & Dual Record Tracking (`SUBTITLE_BURN_IN`):**
+   - Creates both an `ExportJob` (`QUEUED -> RENDERING -> COMPLETED | FAILED | CANCELLED`) and a linked `ProcessingJob` (`job_type='SUBTITLE_BURN_IN'`) submitted through `JobQueueManager` (`ADR-001` / `ADR-002`) so video encoding executes sequentially without competing heavy GPU/CPU tasks.
+3. **Runtime Encoder Detection (`select_burn_in_encoder`):**
+   - Probes `h264_nvenc` at runtime via `check_nvenc_hardware_support()`. On this workstation (NVIDIA driver NVENC API `13.0` vs FFmpeg `9.0.2` requiring NVENC API `13.1`), `h264_nvenc` probe returns `False`, and Clipsly deterministically selects CPU `libx264` (`-preset fast -pix_fmt yuv420p`) without retry loops. The resolved encoder is persisted in `export_jobs.encoder`.
+4. **Windows FFmpeg Filter Path Escaping (`escape_ffmpeg_filter_path`):**
+   - Converts resolved `.ass` paths to POSIX slashes and applies two-level unquoted FFmpeg `ass=filename=...` escaping (`:` $\to$ `\\:`, `'` $\to$ `\\\'`, spaces/brackets/commas/semicolons/equals escaped) for `asyncio.create_subprocess_exec` execution without shell interpolation.
+5. **Real Progress & Clean Cancellation:**
+   - Parses FFmpeg `-progress pipe:1` `out_time_us=` values into `[0.0, 99.0]` (reserving `100.0` strictly for post-validation commit).
+   - Supports cancelling both queued and actively rendering jobs via `POST /api/v1/exports/{export_id}/cancel` and `POST /api/v1/jobs/{job_id}/cancel`, terminating active FFmpeg processes cleanly and removing `.tmp.mp4` scratch files.
+6. **FFprobe Verification & Non-Overwriting Promotion:**
+   - Renders into `storage/temp/{export_id}.tmp.mp4`, validates container/streams, `width x height`, `duration_seconds` tolerance ($\le 0.5\text{s}$), and audio preservation (when source had audio) via `validate_burned_export_output`.
+   - Atomically promotes validated output to `storage/exports/{export_id}.mp4` (`_atomic_promote_file`), preserving both source clips and prior exports.
+
+### 10.2 Measured Host Verification Benchmark vs Architectural Estimates
+
+- **Measured (Phase 18.6 Live E2E Run on ASUS TUF A15, FFmpeg `9.0.2`, CPU `libx264` fallback):**
+  - Source clip `d4377c85-a326-4659-8d0a-e245b7529c6b` (`1080x1920`, `30 fps`, `14.700s` video + `14.680s` mono 48kHz AAC audio) rendered with 10 karaoke `\kf` subtitle events in **5.24s** wall time, producing `2,468,404` bytes (`~2.4 MB`) at `14.700s` exact duration (`0.000s` drift).
+- **Architectural Estimates (Section 6):** Remain unmeasured planning targets for hardware configurations where `h264_nvenc` driver API matches FFmpeg requirements.
+
+
 

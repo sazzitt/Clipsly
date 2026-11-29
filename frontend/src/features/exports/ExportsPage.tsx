@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Download, RefreshCw, Trash2, CheckCircle2, HardDrive } from "lucide-react";
+import { Download, RefreshCw, Trash2, CheckCircle2, HardDrive, StopCircle } from "lucide-react";
 import { PageContainer } from "../../components/layout/PageContainer";
 import { Button } from "../../components/ui/button";
 import { Skeleton } from "../../components/ui/skeleton";
@@ -19,10 +19,11 @@ import {
 
 const STATUS_OPTIONS = [
   { value: "ALL", label: "All Statuses" },
-  { value: "PENDING", label: "Pending" },
+  { value: "QUEUED", label: "Queued" },
   { value: "RENDERING", label: "Rendering" },
   { value: "COMPLETED", label: "Completed" },
   { value: "FAILED", label: "Failed" },
+  { value: "CANCELLED", label: "Cancelled" },
 ];
 
 const SORT_OPTIONS = [
@@ -280,10 +281,25 @@ export const ExportsPage: React.FC = () => {
                           <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
                           <span className="text-emerald-400 font-medium">MP4 Saved on SSD</span>
                         </>
+                      ) : job.status === "QUEUED" || job.status === "RENDERING" ? (
+                        <>
+                          <HardDrive className="h-3.5 w-3.5 text-amber-400" />
+                          <span className="text-amber-400 font-medium">
+                            {job.status === "QUEUED"
+                              ? "Queued..."
+                              : `Rendering (${Math.round(job.progress_percent || 0)}%)`}
+                          </span>
+                        </>
                       ) : (
                         <>
                           <HardDrive className="h-3.5 w-3.5 text-zinc-500" />
-                          <span className="text-zinc-500">Pipeline Output in Phase 16</span>
+                          <span className="text-zinc-500">
+                            {job.status === "FAILED"
+                              ? "Render failed"
+                              : job.status === "CANCELLED"
+                              ? "Render cancelled"
+                              : "File not available on disk"}
+                          </span>
                         </>
                       )}
                     </div>
@@ -292,6 +308,12 @@ export const ExportsPage: React.FC = () => {
                       {job.fps} FPS
                     </Badge>
                   </div>
+
+                  {job.error_message && (job.status === "FAILED" || job.status === "CANCELLED") && (
+                    <p className="text-[11px] text-rose-400 truncate" title={job.error_message}>
+                      {job.error_message}
+                    </p>
+                  )}
                 </div>
 
                 <div className="mt-4 pt-3 border-t border-border/50 flex items-center justify-between gap-2">
@@ -299,16 +321,54 @@ export const ExportsPage: React.FC = () => {
                     ID: {job.id.slice(0, 8)}
                   </div>
 
-                  <Button
-                    variant="ghost"
-                    size="iconSm"
-                    onClick={() => setExportToDelete(job)}
-                    className="h-7 w-7 text-muted-foreground hover:text-destructive transition-colors"
-                    title="Delete export record"
-                    aria-label={`Delete export record ${job.output_filename}`}
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  <div className="flex items-center gap-1.5">
+                    {job.status === "COMPLETED" && job.file_exists && (
+                      <Button asChild variant="outline" size="sm" className="h-7 px-2 text-[11px] gap-1">
+                        <a
+                          href={api.exports.getDownloadUrl(job.id)}
+                          download={job.output_filename}
+                          aria-label={`Download ${job.output_filename}`}
+                        >
+                          <Download className="h-3 w-3" />
+                          <span>Download</span>
+                        </a>
+                      </Button>
+                    )}
+
+                    {(job.status === "QUEUED" || job.status === "RENDERING") && (
+                      <Button
+                        variant="ghost"
+                        size="iconSm"
+                        onClick={async () => {
+                          try {
+                            await api.exports.cancel(job.id);
+                            toast.info("Render Cancelled", `${job.output_filename} cancelled.`);
+                            fetchExports(true);
+                          } catch (err: unknown) {
+                            const msg =
+                              err instanceof ClipslyApiError ? err.detail : "Failed to cancel render.";
+                            toast.error("Cancellation Failed", msg);
+                          }
+                        }}
+                        className="h-7 w-7 text-amber-400 hover:text-amber-300"
+                        title="Cancel render"
+                        aria-label={`Cancel export ${job.output_filename}`}
+                      >
+                        <StopCircle className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+
+                    <Button
+                      variant="ghost"
+                      size="iconSm"
+                      onClick={() => setExportToDelete(job)}
+                      className="h-7 w-7 text-muted-foreground hover:text-destructive transition-colors"
+                      title="Delete export record"
+                      aria-label={`Delete export record ${job.output_filename}`}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
               </div>
             ))}

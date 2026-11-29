@@ -522,6 +522,20 @@ Deletes the custom subtitle track and events for a clip, and removes the `.ass` 
 
 ---
 
+### 3.20 `POST /api/v1/clips/{clip_id}/export` (Subtitle Burn-In Render — Phase 18.6)
+Validates clip completion, active enabled track (`compile_status == "COMPILED"`), and `.ass` document integrity, then enqueues sequential FFmpeg `libass` subtitle burn-in via `JobQueueManager` and creates an `ExportJob` record.
+
+- **Request Body (optional):** `{"force_cpu": false}`
+- **Response Status:** `202 Accepted`
+- **Related Export Lifecycle Endpoints:**
+  - `POST /api/v1/exports` (`{"clip_id": ..., "force_cpu": false}`)
+  - `GET /api/v1/exports` / `GET /api/v1/exports/{export_id}` (status + real progress + encoder + metrics)
+  - `POST /api/v1/exports/{export_id}/cancel` (cancels queued or active FFmpeg burn-in)
+  - `GET /api/v1/exports/{export_id}/stream` (HTTP 200 / 206 playback stream; `409 Conflict` until `COMPLETED`)
+  - `GET /api/v1/exports/{export_id}/download` (MP4 download; `409 Conflict` until `COMPLETED`)
+
+---
+
 ## 4. Error Handling Contracts
 
 All endpoints return the standard Clipsly error envelope:
@@ -542,3 +556,6 @@ All endpoints return the standard Clipsly error envelope:
 - `TRANSCRIPT_UNAVAILABLE` (`400`): Source video has not been transcribed yet.
 - `INVALID_TIMING_BOUNDS` (`422`): Event `start_ms` >= `end_ms` or outside clip bounds.
 - `ASS_COMPILATION_FAILED` (`500`): Generator encountered syntax or filesystem error writing `.ass`.
+- `CONFLICT` (`409`): Clip not `COMPLETED`, subtitle track uncompiled (`compile_status != 'COMPILED'`), active render/job conflict, or stream/download requested before `COMPLETED`.
+- `INVALID_FILE_FORMAT` (`400`): Source clip MP4 or compiled `.ass` document failed structural/FFprobe integrity validation.
+- `INSUFFICIENT_STORAGE` (`507`): Local SSD free space below minimum burn-in render threshold.
