@@ -226,6 +226,10 @@ class JobQueueManager:
                     async with AsyncSessionLocal() as session:
                         db_job = await session.get(ProcessingJob, job_id)
                         if not db_job or db_job.status == "CANCELLED":
+                            if db_job and db_job.job_type == "SUBTITLE_BURN_IN":
+                                from backend.app.services.subtitles.burn_service import mark_queued_burn_in_cancelled
+                                await mark_queued_burn_in_cancelled(job_id, session)
+                                await session.commit()
                             self._queue.task_done()
                             logger.info("Skipping queued job %s (DB status is terminal or missing).", job_id)
                             continue

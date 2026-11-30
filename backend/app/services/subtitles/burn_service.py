@@ -23,6 +23,7 @@ from fastapi import Request, Response, status
 from fastapi.responses import StreamingResponse
 
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import settings
@@ -65,6 +66,8 @@ MIN_REQUIRED_FREE_SPACE_BYTES = 500 * 1024 * 1024  # 500 MB free space safety th
 DEFAULT_DURATION_TOLERANCE_SECONDS = 0.5
 TERMINAL_EXPORT_STATUSES = ("COMPLETED", "FAILED", "CANCELLED")
 ACTIVE_EXPORT_STATUSES = ("QUEUED", "RENDERING")
+POST_PROMOTION_DB_FAILURE_PREFIX = "Post-promotion persistence error:"
+RANGE_HEADER_PATTERN = re.compile(r"^\d*-\d*$")
 
 # Process & cancellation tracking registries (keyed by export_id unless noted)
 _active_burn_processes: Dict[str, asyncio.subprocess.Process] = {}
@@ -73,6 +76,42 @@ _active_export_to_proc_job: Dict[str, str] = {}
 _active_burn_temp_files: Dict[str, Path] = {}
 _cancelled_export_ids: Set[str] = set()
 _cancelled_proc_job_ids: Set[str] = set()
+_export_lifecycle_locks: Dict[Tuple[int, str], asyncio.Lock] = {}
+
+
+def _get_export_lifecycle_lock(export_id: str) -> asyncio.Lock:
+    """Returns a loop-scoped asyncio.Lock serializing terminal state & file promotion."""
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    key = (loop_id, export_id)
+    lock = _export_lifecycle_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _export_lifecycle_locks[key] = lock
+    return lock
+
+
+def redact_host_paths(text: str) -> str:
+    """Replaces host workstation/home directory prefixes with generic workspace tokens."""
+    if not text:
+        return ""
+    cleaned = str(text)
+    workspace_root = settings.STORAGE_DIR.parent.resolve()
+    home_dir = Path.home().resolve()
+    candidates = [
+        (str(workspace_root), "<workspace>"),
+        (str(workspace_root).replace("\\", "/"), "<workspace>"),
+        (str(home_dir), "<home>"),
+        (str(home_dir).replace("\\", "/"), "<home>"),
+    ]
+    for raw_prefix, replacement in candidates:
+        if raw_prefix:
+            cleaned = cleaned.replace(raw_prefix, replacement)
+    # Catch any remaining Windows or POSIX home prefixes
+    cleaned = re.sub(r"[A-Za-z]:[/\\]Users[/\\][^/\\\s'\"]+", "<home>", cleaned)
+    return cleaned
 
 
 @dataclass(frozen=True)
@@ -135,7 +174,7 @@ def resolve_stored_path(raw_path: str, allowed_root: Optional[Path] = None) -> P
 
 
 def resolve_export_disk_path(raw_path: Optional[str]) -> Optional[Path]:
-    """Safely resolves an ExportJob output_path without allowing traversal outside workspace."""
+    """Safely resolves an ExportJob output_path, strictly contained within EXPORT_DIR."""
     if not raw_path:
         return None
     workspace_root = settings.STORAGE_DIR.parent.resolve()
@@ -143,13 +182,26 @@ def resolve_export_disk_path(raw_path: Optional[str]) -> Optional[Path]:
     if not candidate.is_absolute():
         candidate = workspace_root / candidate
     resolved = candidate.resolve()
-    if not (
-        resolved.is_relative_to(settings.EXPORT_DIR.resolve())
-        or resolved.is_relative_to(settings.STORAGE_DIR.resolve())
-        or resolved.is_relative_to(settings.DATA_DIR.resolve())
-    ):
+    if not resolved.is_relative_to(settings.EXPORT_DIR.resolve()):
         return None
     return resolved
+
+
+def format_public_export_path(raw_path: Optional[str], fallback_filename: Optional[str] = None) -> Optional[str]:
+    """Ensures API responses never leak raw host OS directory prefixes for export paths."""
+    if not raw_path:
+        return None
+    resolved = resolve_export_disk_path(raw_path)
+    if resolved is not None:
+        workspace_root = settings.STORAGE_DIR.parent.resolve()
+        try:
+            return resolved.relative_to(workspace_root).as_posix()
+        except ValueError:
+            return f"storage/exports/{resolved.name}"
+    candidate = Path(raw_path)
+    if not candidate.is_absolute():
+        return raw_path.replace("\\", "/")
+    return fallback_filename or candidate.name
 
 
 def sanitize_filename_slug(title: str, max_len: int = 48) -> str:
@@ -329,12 +381,15 @@ async def validate_burned_export_output(
     return probe
 
 
-def _cleanup_file(path: Optional[Path]) -> None:
+def _cleanup_file(path: Optional[Path]) -> bool:
     if path and path.exists():
         try:
             path.unlink()
-        except OSError:
-            pass
+            return True
+        except OSError as exc:
+            logger.warning("Failed to remove temporary/scratch file %s: %s", redact_host_paths(str(path)), exc)
+            return False
+    return True
 
 
 def _atomic_promote_file(temp_path: Path, final_path: Path) -> None:
@@ -356,13 +411,16 @@ def _atomic_promote_file(temp_path: Path, final_path: Path) -> None:
 
 def build_mp4_stream_response(request: Request, resolved_path: Path) -> Response:
     """Builds HTTP 200 or 206 Partial Content stream response for a validated MP4 file."""
-    file_size = resolved_path.stat().st_size
+    try:
+        file_size = resolved_path.stat().st_size
+    except FileNotFoundError as exc:
+        raise NotFoundError(f"Rendered export file '{resolved_path.name}' was not found on disk.") from exc
     if file_size == 0:
         raise InvalidFileFormatError("Rendered MP4 file on disk is empty (0 bytes).")
 
     media_type = "video/mp4"
     range_header = request.headers.get("range")
-    if not range_header or not range_header.startswith("bytes="):
+    if not range_header:
         async def full_stream() -> AsyncGenerator[bytes, None]:
             chunk_size = 128 * 1024
             with open(resolved_path, "rb") as f:
@@ -380,14 +438,22 @@ def build_mp4_stream_response(request: Request, resolved_path: Path) -> Response
             media_type=media_type,
         )
 
-    range_val = range_header.replace("bytes=", "").strip()
+    if not range_header.startswith("bytes="):
+        return Response(
+            status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
+            headers={"Content-Range": f"bytes */{file_size}"},
+        )
+
+    range_val = range_header[len("bytes="):].strip()
     try:
-        if "-" not in range_val:
+        if not RANGE_HEADER_PATTERN.match(range_val):
             return Response(
                 status_code=status.HTTP_416_RANGE_NOT_SATISFIABLE,
                 headers={"Content-Range": f"bytes */{file_size}"},
             )
         parts = range_val.split("-", 1)
+        if parts[0] == "" and parts[1] == "":
+            raise ValueError("Empty byte range")
         if parts[0] == "":
             suffix_len = int(parts[1])
             start_byte = file_size if suffix_len == 0 else max(0, file_size - suffix_len)
@@ -593,21 +659,34 @@ async def create_and_enqueue_burn_in_job(
     await db.refresh(export_job)
     await db.refresh(proc_job)
 
-    await job_queue.submit_job(
-        job_id=proc_job_id,
-        video_id=prereq.clip.video_id,
-        handler=execute_subtitle_burn_in,
-        job_args=(
-            proc_job_id,
-            export_id,
-            prereq.clip.id,
-            str(prereq.source_path),
-            str(prereq.ass_path),
-            str(final_path),
-            str(temp_path),
-            force_cpu,
-        ),
-    )
+    # Register bidirectional IDs before queue dispatch so immediate cancellation before
+    # dequeue sees both IDs cleanly without relying solely on string matching.
+    _active_proc_job_to_export[proc_job_id] = export_id
+    _active_export_to_proc_job[export_id] = proc_job_id
+    _active_burn_temp_files[export_id] = temp_path
+
+    try:
+        await job_queue.submit_job(
+            job_id=proc_job_id,
+            video_id=prereq.clip.video_id,
+            handler=execute_subtitle_burn_in,
+            job_args=(
+                proc_job_id,
+                export_id,
+                prereq.clip.id,
+                str(prereq.source_path),
+                str(prereq.ass_path),
+                str(final_path),
+                str(temp_path),
+                force_cpu,
+            ),
+        )
+    except Exception:
+        _active_proc_job_to_export.pop(proc_job_id, None)
+        _active_export_to_proc_job.pop(export_id, None)
+        _active_burn_temp_files.pop(export_id, None)
+        await _mark_burn_records_failed(proc_job_id, export_id, "Failed to enqueue subtitle burn-in job.")
+        raise
 
     return proc_job, export_job
 
@@ -618,21 +697,25 @@ async def _mark_burn_records_failed(
     error_message: str,
 ) -> None:
     now = datetime.now(timezone.utc)
-    async with AsyncSessionLocal() as session:
-        exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
-        job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
-        if exp:
-            exp.status = "FAILED"
-            exp.error_message = error_message
-            exp.process_pid = None
-            exp.completed_at = now
-        if job:
-            job.status = "FAILED"
-            job.current_step = "Subtitle burn-in failed"
-            job.error_message = error_message
-            job.process_pid = None
-            job.completed_at = now
-        await session.commit()
+    safe_msg = redact_host_paths(error_message)
+    try:
+        async with AsyncSessionLocal() as session:
+            exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+            job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+            if exp and exp.status not in TERMINAL_EXPORT_STATUSES:
+                exp.status = "FAILED"
+                exp.error_message = safe_msg
+                exp.process_pid = None
+                exp.completed_at = now
+            if job and job.status not in TERMINAL_EXPORT_STATUSES:
+                job.status = "FAILED"
+                job.current_step = "Subtitle burn-in failed"
+                job.error_message = safe_msg
+                job.process_pid = None
+                job.completed_at = now
+            await session.commit()
+    except (OSError, SQLAlchemyError) as exc:
+        logger.error("Failed persisting FAILED status for export=%s: %s", export_id, exc)
 
 
 async def _mark_burn_records_cancelled(
@@ -641,21 +724,25 @@ async def _mark_burn_records_cancelled(
     reason: str = "Cancelled by user.",
 ) -> None:
     now = datetime.now(timezone.utc)
-    async with AsyncSessionLocal() as session:
-        exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
-        job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
-        if exp and exp.status not in TERMINAL_EXPORT_STATUSES:
-            exp.status = "CANCELLED"
-            exp.error_message = reason
-            exp.process_pid = None
-            exp.completed_at = now
-        if job and job.status not in TERMINAL_EXPORT_STATUSES:
-            job.status = "CANCELLED"
-            job.current_step = "Cancelled"
-            job.error_message = reason
-            job.process_pid = None
-            job.completed_at = now
-        await session.commit()
+    safe_reason = redact_host_paths(reason)
+    try:
+        async with AsyncSessionLocal() as session:
+            exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+            job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+            if exp and exp.status not in TERMINAL_EXPORT_STATUSES:
+                exp.status = "CANCELLED"
+                exp.error_message = safe_reason
+                exp.process_pid = None
+                exp.completed_at = now
+            if job and job.status not in TERMINAL_EXPORT_STATUSES:
+                job.status = "CANCELLED"
+                job.current_step = "Cancelled"
+                job.error_message = safe_reason
+                job.process_pid = None
+                job.completed_at = now
+            await session.commit()
+    except (OSError, SQLAlchemyError) as exc:
+        logger.error("Failed persisting CANCELLED status for export=%s: %s", export_id, exc)
 
 
 def _is_cancelled(proc_job_id: str, export_id: str) -> bool:
@@ -687,11 +774,21 @@ async def execute_subtitle_burn_in(
     _active_burn_temp_files[export_id] = temp_path
 
     start_wall = time.monotonic()
+    lifecycle_lock = _get_export_lifecycle_lock(export_id)
+    promoted_to_final = False
 
     try:
-        if _is_cancelled(proc_job_id, export_id):
-            await _mark_burn_records_cancelled(proc_job_id, export_id, "Job cancelled while queued.")
-            return
+        async with lifecycle_lock:
+            if _is_cancelled(proc_job_id, export_id):
+                await _mark_burn_records_cancelled(proc_job_id, export_id, "Job cancelled while queued.")
+                return
+            async with AsyncSessionLocal() as session:
+                exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+                job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+                if not exp or exp.status == "CANCELLED" or (job and job.status == "CANCELLED"):
+                    _cancelled_export_ids.add(export_id)
+                    await _mark_burn_records_cancelled(proc_job_id, export_id, "Job cancelled while queued.")
+                    return
 
         if not source_path.is_file() or not ass_path.is_file():
             await _mark_burn_records_failed(
@@ -744,20 +841,26 @@ async def execute_subtitle_burn_in(
         _cleanup_file(temp_path)
 
         now_start = datetime.now(timezone.utc)
-        async with AsyncSessionLocal() as session:
-            exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
-            job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
-            if exp:
+        async with lifecycle_lock:
+            if _is_cancelled(proc_job_id, export_id):
+                await _mark_burn_records_cancelled(proc_job_id, export_id, "Job cancelled before FFmpeg launch.")
+                return
+            async with AsyncSessionLocal() as session:
+                exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+                job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+                if not exp or exp.status == "CANCELLED" or (job and job.status == "CANCELLED"):
+                    await _mark_burn_records_cancelled(proc_job_id, export_id, "Job cancelled before FFmpeg launch.")
+                    return
                 exp.status = "RENDERING"
-                exp.encoder = encoder_name
+                exp.encoder = encoder_name[:32]
                 exp.progress_percent = 0.0
                 exp.started_at = now_start
-            if job:
-                job.status = "PROCESSING"
-                job.progress_percent = 0.0
-                job.current_step = f"Burning subtitles ({encoder_name})"
-                job.started_at = now_start
-            await session.commit()
+                if job:
+                    job.status = "PROCESSING"
+                    job.progress_percent = 0.0
+                    job.current_step = f"Burning ({export_id[:8]}) [{encoder_name}]"[:64]
+                    job.started_at = now_start
+                await session.commit()
 
         cmd = build_ffmpeg_burn_in_command(
             source_path=source_path,
@@ -836,8 +939,9 @@ async def execute_subtitle_burn_in(
         return_code = await proc.wait()
 
         if _is_cancelled(proc_job_id, export_id):
-            _cleanup_file(temp_path)
-            await _mark_burn_records_cancelled(proc_job_id, export_id)
+            async with lifecycle_lock:
+                _cleanup_file(temp_path)
+                await _mark_burn_records_cancelled(proc_job_id, export_id)
             return
 
         if return_code != 0:
@@ -850,7 +954,7 @@ async def execute_subtitle_burn_in(
             )
             return
 
-        # Validate rendered temporary file via FFprobe BEFORE atomic move
+        # Validate rendered temporary file via FFprobe BEFORE promotion lock / atomic move
         output_probe = await validate_burned_export_output(
             file_path=temp_path,
             expected_duration_seconds=source_probe.duration_seconds,
@@ -860,6 +964,11 @@ async def execute_subtitle_burn_in(
             duration_tolerance_seconds=DEFAULT_DURATION_TOLERANCE_SECONDS,
         )
         if not output_probe.valid:
+            async with lifecycle_lock:
+                if _is_cancelled(proc_job_id, export_id):
+                    _cleanup_file(temp_path)
+                    await _mark_burn_records_cancelled(proc_job_id, export_id)
+                    return
             _cleanup_file(temp_path)
             await _mark_burn_records_failed(
                 proc_job_id,
@@ -868,31 +977,72 @@ async def execute_subtitle_burn_in(
             )
             return
 
-        _atomic_promote_file(temp_path, final_path)
-        elapsed_seconds = round(max(0.01, time.monotonic() - start_wall), 2)
-        final_size = final_path.stat().st_size if final_path.exists() else output_probe.file_size_bytes
-        completed_at = datetime.now(timezone.utc)
+        # Point-of-No-Return Critical Section: serializes cancellation against promotion + DB completion
+        async with lifecycle_lock:
+            async with AsyncSessionLocal() as session:
+                exp_check = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+                job_check = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+                if (
+                    _is_cancelled(proc_job_id, export_id)
+                    or not exp_check
+                    or exp_check.status == "CANCELLED"
+                    or (job_check and job_check.status == "CANCELLED")
+                ):
+                    _cleanup_file(temp_path)
+                    await _mark_burn_records_cancelled(proc_job_id, export_id)
+                    return
 
-        async with AsyncSessionLocal() as session:
-            exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
-            job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
-            if exp:
-                exp.status = "COMPLETED"
-                exp.progress_percent = 100.0
-                exp.encoder = encoder_name
-                exp.file_size_bytes = final_size
-                exp.render_time_seconds = elapsed_seconds
-                exp.resolution = f"{output_probe.width}x{output_probe.height}"
-                exp.fps = output_probe.fps or target_fps
-                exp.process_pid = None
-                exp.completed_at = completed_at
-            if job:
-                job.status = "COMPLETED"
-                job.progress_percent = 100.0
-                job.current_step = "Completed"
-                job.process_pid = None
-                job.completed_at = completed_at
-            await session.commit()
+            _atomic_promote_file(temp_path, final_path)
+            promoted_to_final = True
+            elapsed_seconds = round(max(0.01, time.monotonic() - start_wall), 2)
+            final_size = final_path.stat().st_size if final_path.exists() else output_probe.file_size_bytes
+            completed_at = datetime.now(timezone.utc)
+
+            # Retry transient SQLite lock errors cleanly; never delete valid promoted export if commit fails
+            commit_err: Optional[Exception] = None
+            for delay_s in (0.0, 0.1, 0.25):
+                if delay_s:
+                    await asyncio.sleep(delay_s)
+                try:
+                    async with AsyncSessionLocal() as session:
+                        exp = (await session.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+                        job = (await session.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+                        if exp:
+                            exp.status = "COMPLETED"
+                            exp.progress_percent = 100.0
+                            exp.encoder = encoder_name[:32]
+                            exp.file_size_bytes = final_size
+                            exp.render_time_seconds = elapsed_seconds
+                            exp.resolution = f"{output_probe.width}x{output_probe.height}"[:16]
+                            exp.fps = float(output_probe.fps or target_fps)
+                            exp.error_message = None
+                            exp.process_pid = None
+                            exp.completed_at = completed_at
+                        if job:
+                            job.status = "COMPLETED"
+                            job.progress_percent = 100.0
+                            job.current_step = "Completed"
+                            job.error_message = None
+                            job.process_pid = None
+                            job.completed_at = completed_at
+                        await session.commit()
+                    commit_err = None
+                    break
+                except (OSError, SQLAlchemyError) as exc:
+                    commit_err = exc
+
+            if commit_err is not None:
+                logger.error(
+                    "SQLite completion persistence failed after promoting %s: %s",
+                    redact_host_paths(str(final_path)),
+                    commit_err,
+                )
+                await _mark_burn_records_failed(
+                    proc_job_id,
+                    export_id,
+                    f"{POST_PROMOTION_DB_FAILURE_PREFIX} {commit_err}",
+                )
+                return
 
         logger.info(
             "Completed subtitle burn-in export=%s encoder=%s elapsed=%.2fs size=%d bytes",
@@ -903,13 +1053,22 @@ async def execute_subtitle_burn_in(
         )
 
     except asyncio.CancelledError:
-        _cleanup_file(temp_path)
-        await _mark_burn_records_cancelled(proc_job_id, export_id, "Worker task cancelled.")
+        async with lifecycle_lock:
+            if not promoted_to_final:
+                _cleanup_file(temp_path)
+            await _mark_burn_records_cancelled(proc_job_id, export_id, "Worker task cancelled.")
         raise
     except Exception as exc:
         logger.exception("Unexpected error during subtitle burn-in export=%s", export_id)
-        _cleanup_file(temp_path)
-        await _mark_burn_records_failed(proc_job_id, export_id, f"Unexpected burn-in error: {exc}")
+        async with lifecycle_lock:
+            if not promoted_to_final:
+                _cleanup_file(temp_path)
+            msg = (
+                f"{POST_PROMOTION_DB_FAILURE_PREFIX} {exc}"
+                if promoted_to_final
+                else f"Unexpected burn-in error: {exc}"
+            )
+            await _mark_burn_records_failed(proc_job_id, export_id, msg)
     finally:
         proc_obj = _active_burn_processes.pop(export_id, None)
         if proc_obj and proc_obj.returncode is None:
@@ -924,7 +1083,7 @@ async def execute_subtitle_burn_in(
         _cancelled_proc_job_ids.discard(proc_job_id)
 
 
-async def _terminate_active_process(export_id: str) -> None:
+async def _terminate_active_process(export_id: str, cleanup_temp: bool = True) -> None:
     proc = _active_burn_processes.get(export_id)
     if proc and proc.returncode is None:
         try:
@@ -936,27 +1095,56 @@ async def _terminate_active_process(export_id: str) -> None:
                 await proc.wait()
         except ProcessLookupError:
             pass
-    _cleanup_file(_active_burn_temp_files.get(export_id))
+    if cleanup_temp:
+        _cleanup_file(_active_burn_temp_files.get(export_id))
+
+
+async def _find_linked_export_for_job(job: ProcessingJob, db: AsyncSession) -> Optional[ExportJob]:
+    export_id = _active_proc_job_to_export.get(job.id)
+    if export_id:
+        exp = (await db.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+        if exp:
+            return exp
+    match = re.search(r"\(([a-f0-9-]{8})\)", job.current_step or "")
+    stmt = select(ExportJob).where(
+        ExportJob.video_id == job.video_id,
+        ExportJob.status.in_(ACTIVE_EXPORT_STATUSES),
+    )
+    if match:
+        stmt = stmt.where(ExportJob.id.startswith(match.group(1)))
+    return (await db.execute(stmt)).scalar_one_or_none()
+
+
+async def _find_linked_job_for_export(exp: ExportJob, db: AsyncSession) -> Optional[ProcessingJob]:
+    proc_job_id = _active_export_to_proc_job.get(exp.id)
+    if proc_job_id:
+        job = (await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+        if job:
+            return job
+    jobs = (
+        await db.execute(
+            select(ProcessingJob).where(
+                ProcessingJob.video_id == exp.video_id,
+                ProcessingJob.job_type == JOB_TYPE_SUBTITLE_BURN_IN,
+                ProcessingJob.status.in_(("QUEUED", "PROCESSING")),
+            )
+        )
+    ).scalars().all()
+    short = exp.id[:8]
+    for candidate in jobs:
+        if short in (candidate.current_step or ""):
+            return candidate
+    return jobs[0] if len(jobs) == 1 else None
 
 
 async def mark_queued_burn_in_cancelled(proc_job_id: str, db: AsyncSession) -> None:
     """Synchronizes matching ExportJob when a queued SUBTITLE_BURN_IN ProcessingJob is cancelled."""
     _cancelled_proc_job_ids.add(proc_job_id)
-    job_res = await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))
-    job = job_res.scalar_one_or_none()
+    job = (await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
     if not job:
         return
-    # Match export_id embedded in current_step if queued
-    match = re.search(r"\(([a-f0-9-]{8})\)", job.current_step or "")
-    exp_stmt = select(ExportJob).where(
-        ExportJob.video_id == job.video_id,
-        ExportJob.status.in_(ACTIVE_EXPORT_STATUSES),
-    )
-    if match:
-        prefix = match.group(1)
-        exp_stmt = exp_stmt.where(ExportJob.id.startswith(prefix))
-    exp = (await db.execute(exp_stmt)).scalar_one_or_none()
-    if exp:
+    exp = await _find_linked_export_for_job(job, db)
+    if exp and exp.status not in TERMINAL_EXPORT_STATUSES:
         _cancelled_export_ids.add(exp.id)
         exp.status = "CANCELLED"
         exp.error_message = "Job was cancelled by user while waiting in queue."
@@ -965,31 +1153,51 @@ async def mark_queued_burn_in_cancelled(proc_job_id: str, db: AsyncSession) -> N
 
 
 async def cancel_burn_in_by_job_id(proc_job_id: str, db: AsyncSession) -> bool:
-    """Cancels an active SUBTITLE_BURN_IN ProcessingJob and its linked ExportJob."""
+    """Cancels an active SUBTITLE_BURN_IN ProcessingJob and its linked ExportJob safely."""
     _cancelled_proc_job_ids.add(proc_job_id)
-    export_id = _active_proc_job_to_export.get(proc_job_id)
+    job = (await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+    exp = await _find_linked_export_for_job(job, db) if job else None
+    export_id = exp.id if exp else _active_proc_job_to_export.get(proc_job_id)
+
     if export_id:
         _cancelled_export_ids.add(export_id)
-        await _terminate_active_process(export_id)
+        # Terminate subprocess immediately without deleting temp while validation might still read it
+        await _terminate_active_process(export_id, cleanup_temp=False)
+
+        async with _get_export_lifecycle_lock(export_id):
+            await db.rollback()
+            fresh_exp = (await db.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+            fresh_job = (await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
+            if fresh_exp and fresh_exp.status == "COMPLETED":
+                _cancelled_export_ids.discard(export_id)
+                _cancelled_proc_job_ids.discard(proc_job_id)
+                raise ConflictError(
+                    f"Export '{export_id}' has already completed final rendering and cannot be cancelled."
+                )
+            now = datetime.now(timezone.utc)
+            if fresh_exp and fresh_exp.status not in TERMINAL_EXPORT_STATUSES:
+                _cleanup_file(_active_burn_temp_files.get(export_id))
+                fresh_exp.status = "CANCELLED"
+                fresh_exp.error_message = "Cancelled by user."
+                fresh_exp.process_pid = None
+                fresh_exp.completed_at = now
+            if fresh_job and fresh_job.status not in TERMINAL_EXPORT_STATUSES:
+                fresh_job.status = "CANCELLED"
+                fresh_job.current_step = "Cancelled by user"
+                fresh_job.error_message = "Cancelled by user."
+                fresh_job.process_pid = None
+                fresh_job.completed_at = now
+            await db.commit()
+        return True
 
     now = datetime.now(timezone.utc)
-    job = (await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))).scalar_one_or_none()
     if job and job.status not in TERMINAL_EXPORT_STATUSES:
         job.status = "CANCELLED"
         job.current_step = "Cancelled by user"
         job.error_message = "Cancelled by user."
         job.process_pid = None
         job.completed_at = now
-
-    if export_id:
-        exp = (await db.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
-        if exp and exp.status not in TERMINAL_EXPORT_STATUSES:
-            exp.status = "CANCELLED"
-            exp.error_message = "Cancelled by user."
-            exp.process_pid = None
-            exp.completed_at = now
-
-    await db.commit()
+        await db.commit()
     return True
 
 
@@ -1005,42 +1213,182 @@ async def cancel_burn_in_by_export_id(export_id: str, db: AsyncSession) -> Expor
         )
 
     _cancelled_export_ids.add(export_id)
-    proc_job_id = _active_export_to_proc_job.get(export_id)
-
-    if not proc_job_id:
-        # Look up matching queued SUBTITLE_BURN_IN ProcessingJob by video_id + short id marker
-        jobs = (
-            await db.execute(
-                select(ProcessingJob).where(
-                    ProcessingJob.video_id == exp.video_id,
-                    ProcessingJob.job_type == JOB_TYPE_SUBTITLE_BURN_IN,
-                    ProcessingJob.status.in_(("QUEUED", "PROCESSING")),
-                )
-            )
-        ).scalars().all()
-        short = export_id[:8]
-        for candidate in jobs:
-            if short in (candidate.current_step or ""):
-                proc_job_id = candidate.id
-                break
-
+    linked_job = await _find_linked_job_for_export(exp, db)
+    proc_job_id = linked_job.id if linked_job else _active_export_to_proc_job.get(export_id)
     if proc_job_id:
         _cancelled_proc_job_ids.add(proc_job_id)
+
+    # Terminate FFmpeg subprocess cleanly if running (before taking promotion lock)
+    if export_id in _active_burn_processes:
+        await _terminate_active_process(export_id, cleanup_temp=False)
+
+    if proc_job_id:
         try:
             await job_queue.cancel_job(proc_job_id, db)
-        except (NotFoundError, ConflictError):
+        except ConflictError as exc:
+            # Refresh snapshot after commit lock contention
+            await db.rollback()
+            fresh_after = (await db.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+            if fresh_after and fresh_after.status == "COMPLETED":
+                _cancelled_export_ids.discard(export_id)
+                raise ConflictError(
+                    f"Export '{export_id}' has already completed final rendering and cannot be cancelled."
+                ) from exc
+        except NotFoundError:
             pass
 
-    if export_id in _active_burn_processes:
-        await _terminate_active_process(export_id)
+    async with _get_export_lifecycle_lock(export_id):
+        await db.rollback()
+        fresh_exp = (await db.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
+        if not fresh_exp:
+            raise NotFoundError(f"Export record '{export_id}' was not found.")
+        if fresh_exp.status == "COMPLETED":
+            _cancelled_export_ids.discard(export_id)
+            raise ConflictError(
+                f"Export '{export_id}' has already completed final rendering and cannot be cancelled."
+            )
+        if fresh_exp.status not in TERMINAL_EXPORT_STATUSES:
+            _cleanup_file(_active_burn_temp_files.get(export_id))
+            fresh_exp.status = "CANCELLED"
+            fresh_exp.error_message = "Cancelled by user."
+            fresh_exp.process_pid = None
+            fresh_exp.completed_at = datetime.now(timezone.utc)
+            if proc_job_id:
+                fresh_job = (
+                    await db.execute(select(ProcessingJob).where(ProcessingJob.id == proc_job_id))
+                ).scalar_one_or_none()
+                if fresh_job and fresh_job.status not in TERMINAL_EXPORT_STATUSES:
+                    fresh_job.status = "CANCELLED"
+                    fresh_job.current_step = "Cancelled by user"
+                    fresh_job.error_message = "Cancelled by user."
+                    fresh_job.process_pid = None
+                    fresh_job.completed_at = datetime.now(timezone.utc)
+            await db.commit()
+            await db.refresh(fresh_exp)
+        return fresh_exp
 
-    await db.refresh(exp)
-    if exp.status not in TERMINAL_EXPORT_STATUSES:
-        exp.status = "CANCELLED"
-        exp.error_message = "Cancelled by user."
-        exp.process_pid = None
-        exp.completed_at = datetime.now(timezone.utc)
-        await db.commit()
-        await db.refresh(exp)
 
-    return exp
+async def reconcile_incomplete_exports(db: AsyncSession) -> Dict[str, int]:
+    """Reconciles incomplete/interrupted exports and temp scratch files after unclean restart or DB error.
+
+    - Purges orphan `.tmp.mp4` files in `storage/temp/` and `.staging.mp4` files in `storage/exports/`.
+    - Re-validates promoted files residing in `storage/exports/` via FFprobe when their DB record was
+      left `QUEUED`/`RENDERING` or failed strictly during post-promotion DB commit:
+      - If valid: recovers DB `ExportJob` (+ linked `ProcessingJob`) to `COMPLETED`.
+      - If invalid/corrupted: discards corrupted file and marks `FAILED` / `INTERRUPTED`.
+    - Marks remaining interrupted `SUBTITLE_BURN_IN` `ProcessingJob` rows as `INTERRUPTED`.
+    """
+    purged_scratch = 0
+    recovered_completed = 0
+    marked_failed = 0
+    marked_interrupted = 0
+
+    settings.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    settings.EXPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+    for tmp_file in settings.TEMP_DIR.glob("*.tmp.mp4"):
+        if _cleanup_file(tmp_file):
+            purged_scratch += 1
+
+    for stg_file in settings.EXPORT_DIR.glob("*.staging.mp4"):
+        if _cleanup_file(stg_file):
+            purged_scratch += 1
+
+    candidates = (
+        await db.execute(
+            select(ExportJob).where(
+                ExportJob.status.in_(ACTIVE_EXPORT_STATUSES)
+                | (
+                    (ExportJob.status == "FAILED")
+                    & ExportJob.error_message.startswith(POST_PROMOTION_DB_FAILURE_PREFIX)
+                )
+            )
+        )
+    ).scalars().all()
+
+    now = datetime.now(timezone.utc)
+    handled_job_ids: Set[str] = set()
+    for exp in candidates:
+        linked_job = await _find_linked_job_for_export(exp, db)
+        if linked_job:
+            handled_job_ids.add(linked_job.id)
+        final_path = resolve_export_disk_path(exp.output_path) or (settings.EXPORT_DIR.resolve() / f"{exp.id}.mp4")
+
+        recovered = False
+        if final_path.is_file() and final_path.stat().st_size > 0:
+            clip = (await db.execute(select(Clip).where(Clip.id == exp.clip_id))).scalar_one_or_none()
+            expected_w = (clip.width if clip and clip.width else 1080)
+            expected_h = (clip.height if clip and clip.height else 1920)
+            expected_dur = (clip.duration_ms / 1000.0) if clip and clip.duration_ms else 1.0
+            expect_audio = bool(clip and clip.audio_codec)
+            probe = await validate_burned_export_output(
+                file_path=final_path,
+                expected_duration_seconds=expected_dur,
+                expected_width=expected_w,
+                expected_height=expected_h,
+                expect_audio=expect_audio,
+                duration_tolerance_seconds=2.0,
+            )
+            if probe.valid:
+                exp.status = "COMPLETED"
+                exp.progress_percent = 100.0
+                exp.file_size_bytes = final_path.stat().st_size
+                exp.resolution = f"{probe.width}x{probe.height}"[:16]
+                exp.fps = float(probe.fps or exp.fps or 30.0)
+                exp.error_message = None
+                exp.process_pid = None
+                exp.completed_at = exp.completed_at or now
+                if linked_job:
+                    linked_job.status = "COMPLETED"
+                    linked_job.progress_percent = 100.0
+                    linked_job.current_step = "Recovered verified export"
+                    linked_job.error_message = None
+                    linked_job.process_pid = None
+                    linked_job.completed_at = linked_job.completed_at or now
+                recovered = True
+                recovered_completed += 1
+            else:
+                if _cleanup_file(final_path):
+                    purged_scratch += 1
+
+        if not recovered:
+            exp.status = "FAILED"
+            exp.process_pid = None
+            exp.error_message = "Export interrupted before completion; safe to retry subtitle burn-in."
+            exp.completed_at = exp.completed_at or now
+            marked_failed += 1
+            if linked_job and linked_job.status not in TERMINAL_EXPORT_STATUSES:
+                linked_job.status = "INTERRUPTED"
+                linked_job.current_step = "Interrupted"
+                linked_job.error_message = "Export interrupted by application restart."
+                linked_job.process_pid = None
+                linked_job.completed_at = linked_job.completed_at or now
+                marked_interrupted += 1
+
+    await db.flush()
+
+    orphaned_jobs = (
+        await db.execute(
+            select(ProcessingJob).where(
+                ProcessingJob.job_type == JOB_TYPE_SUBTITLE_BURN_IN,
+                ProcessingJob.status.in_(("QUEUED", "PROCESSING")),
+            )
+        )
+    ).scalars().all()
+    for pjob in orphaned_jobs:
+        if pjob.id in handled_job_ids:
+            continue
+        pjob.status = "INTERRUPTED"
+        pjob.current_step = "Interrupted"
+        pjob.error_message = pjob.error_message or "Export job interrupted before completion."
+        pjob.process_pid = None
+        pjob.completed_at = pjob.completed_at or now
+        marked_interrupted += 1
+
+    await db.commit()
+    return {
+        "purged_scratch": purged_scratch,
+        "recovered_completed": recovered_completed,
+        "marked_failed": marked_failed,
+        "marked_interrupted": marked_interrupted,
+    }

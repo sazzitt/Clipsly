@@ -311,7 +311,18 @@ Phase 18.6 completes Stage 7 by taking an already generated completed vertical c
 
 - **Measured (Phase 18.6 Live E2E Run on ASUS TUF A15, FFmpeg `9.0.2`, CPU `libx264` fallback):**
   - Source clip `d4377c85-a326-4659-8d0a-e245b7529c6b` (`1080x1920`, `30 fps`, `14.700s` video + `14.680s` mono 48kHz AAC audio) rendered with 10 karaoke `\kf` subtitle events in **5.24s** wall time, producing `2,468,404` bytes (`~2.4 MB`) at `14.700s` exact duration (`0.000s` drift).
+  - Phase 18.6.1 Re-Verification (`e044499e-a7c4-4021-a463-99f23cab6ec7` `MINIMAL` static preset `1080x1920` in **4.45s**, `1,536,922` bytes; `d4377c85` `KARAOKE_AMBER` in **5.01s**, `2,468,404` bytes).
 - **Architectural Estimates (Section 6):** Remain unmeasured planning targets for hardware configurations where `h264_nvenc` driver API matches FFmpeg requirements.
+
+### 10.3 Persistence Boundaries, Cancellation Point-of-No-Return & Startup Reconciliation (Phase 18.6.1)
+
+Because SQLite and the Windows NTFS filesystem do **not** share a distributed transaction lock, FFmpeg promotion and database persistence are coordinated via staged writes, commit-boundary locking, and startup reconciliation:
+
+1. **Pre-Promotion Cancellability:** Cancellation is permitted while `QUEUED`, immediately after dequeue, during active FFmpeg execution, and during FFprobe output validation (before promotion lock entry). Bidirectional `processing_job_id <-> export_id` mapping is registered before queue submission so cancelling via either `/api/v1/exports/{id}/cancel` or `/api/v1/jobs/{id}/cancel` transitions both records cleanly to `CANCELLED` and removes temp files without deleting source clips.
+2. **Promotion Point-of-No-Return (`_get_export_lifecycle_lock`):** Once FFprobe validation passes, the worker enters a per-export asyncio lock, verifies fresh DB/cancellation state, executes `_atomic_promote_file`, and commits both `ExportJob` and `ProcessingJob` `COMPLETED` inside one SQLite transaction (with brief transient lock retries). Concurrent cancellation waits on the lock, rolls back its read transaction to observe a fresh WAL snapshot, and rejects cleanly with `409 Conflict` if `COMPLETED`—preventing `CANCELLED` from overwriting a valid export or `COMPLETED` from overwriting `CANCELLED`.
+3. **Post-Promotion Commit Failure & Startup Reconciliation (`reconcile_incomplete_exports`):** If final SQLite persistence fails after promoting `storage/exports/{id}.mp4`, the validated file is preserved and recorded honestly (`FAILED` with `Post-promotion persistence error:` prefix or leftover `RENDERING`). On startup inside `lifespan`, `reconcile_incomplete_exports` purges `storage/temp/*.tmp.mp4` and `storage/exports/*.staging.mp4`, probes any incomplete export whose final MP4 exists in `storage/exports/` via FFprobe, and either promotes valid files cleanly to `COMPLETED` or discards invalid partials (`ExportJob -> FAILED`, `ProcessingJob -> INTERRUPTED`).
+4. **Strict Security & Path Containment:** `resolve_export_disk_path` constrains export streaming, download, serialization (`file_exists`), and `DELETE /exports/{id}?delete_file=true` exclusively to `settings.EXPORT_DIR` (never allowing export deletion to touch `storage/clips/` or `data/`). API error messages strip local workstation/user prefixes (`redact_host_paths`).
+
 
 
 

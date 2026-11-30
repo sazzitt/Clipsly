@@ -7,7 +7,7 @@ from fastapi.responses import JSONResponse
 
 from backend.app.api.router import api_router
 from backend.app.core.config import settings
-from backend.app.core.database import check_db_connection, engine
+from backend.app.core.database import AsyncSessionLocal, check_db_connection, engine
 from backend.app.core.exception_handlers import register_exception_handlers
 from backend.app.core.logging import logger, setup_logging
 from backend.app.middleware import (
@@ -28,6 +28,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     db_ok = await check_db_connection()
     if db_ok:
         logger.info("Database connection initialized successfully (WAL mode verified).")
+        try:
+            from backend.app.services.subtitles.burn_service import reconcile_incomplete_exports
+            async with AsyncSessionLocal() as recovery_session:
+                recovery_summary = await reconcile_incomplete_exports(recovery_session)
+                if any(recovery_summary.values()):
+                    logger.warning("Startup export reconciliation summary: %s", recovery_summary)
+        except Exception as exc:
+            logger.error("Startup export reconciliation failed: %s", exc)
     else:
         logger.error("Database connection failed during startup initialization.")
 

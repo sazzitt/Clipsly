@@ -771,30 +771,32 @@ data: {"gpu_vram_used_mb":1120,"gpu_vram_free_mb":2976,"cpu_load":24.0}
   ```
 
 ### 10.2 `GET /api/v1/exports/{export_id}`
-- **Purpose:** Checks real-time export status (`QUEUED`, `RENDERING`, `COMPLETED`, `FAILED`, `CANCELLED`), progress percentage, encoder backend, render duration, and verified file presence (`file_exists` only `true` once `COMPLETED` and non-empty on disk).
-- **Response Status:** `200 OK`.
+- **Purpose:** Checks real-time export status (`QUEUED`, `RENDERING`, `COMPLETED`, `FAILED`, `CANCELLED`), progress percentage, encoder backend, render duration, and verified file presence (`file_exists` only `true` once `COMPLETED` and non-empty inside `storage/exports/`).
+- **Optional Query Parameter:** `clip_id` (when supplied, returns `404` if export belongs to a different clip).
+- **Response Status:** `200 OK` / `404 Not Found`.
 
 ### 10.3 `GET /api/v1/exports`
 - **Purpose:** Lists export records with pagination, search, sorting, and filters (`clip_id`, `video_id`, `status`).
 - **Response Status:** `200 OK`.
 
 ### 10.4 `GET /api/v1/exports/{export_id}/stream`
-- **Purpose:** Streams the validated burned-subtitle 1080x1920 MP4 with HTTP 200 / `206 Partial Content` byte-range support. Strictly blocked (`409 Conflict`) unless `status == "COMPLETED"`.
+- **Purpose:** Streams the validated burned-subtitle 1080x1920 MP4 with HTTP 200 / `206 Partial Content` byte-range support (`416 Range Not Satisfiable` on invalid range headers). Strictly blocked (`409 Conflict`) unless `status == "COMPLETED"`, and rejects paths outside `storage/exports/` (`400 Bad Request`).
+- **Optional Query Parameter:** `clip_id` ownership check (`404` mismatch).
 - **Response Status:** `200 OK` / `206 Partial Content`.
 
 ### 10.5 `GET /api/v1/exports/{export_id}/download`
-- **Purpose:** Serves the validated rendered MP4 as an attachment download. Strictly blocked (`409 Conflict`) unless `status == "COMPLETED"`.
+- **Purpose:** Serves the validated rendered MP4 as an attachment download. Strictly blocked (`409 Conflict`) unless `status == "COMPLETED"`, and enforces `storage/exports/` containment + optional `?clip_id` ownership verification.
 - **Headers:** `Content-Disposition: attachment; filename="<output_filename>"`.
 - **Response Status:** `200 OK`.
 
 ### 10.6 `POST /api/v1/exports/{export_id}/cancel`
-- **Purpose:** Cancels a `QUEUED` or `RENDERING` export job, terminates active FFmpeg subprocesses, removes temporary `.tmp.mp4` artifacts, and marks linked `ExportJob` and `ProcessingJob` `CANCELLED`.
-- **Response Status:** `200 OK` (`409 Conflict` if already terminal).
+- **Purpose:** Cancels a `QUEUED` or `RENDERING` export job (prior to final promotion commit), terminates active FFmpeg subprocesses, removes temporary `.tmp.mp4` artifacts, and marks linked `ExportJob` and `ProcessingJob` `CANCELLED`.
+- **Response Status:** `200 OK` (`409 Conflict` once final promotion/completion or terminal state is reached).
 
 ### 10.7 `DELETE /api/v1/exports/{export_id}`
-- **Purpose:** Deletes an export record from the database (`409 Conflict` while active `QUEUED`/`RENDERING`) and optionally removes the rendered MP4 file from `storage/exports/`.
+- **Purpose:** Deletes an export record from the database (`409 Conflict` while active `QUEUED`/`RENDERING`) and optionally removes its rendered MP4 file strictly within `storage/exports/`.
 - **Query Parameter:**
-  - `delete_file`: `bool = false` (When true, unlinks the rendered MP4 file if within workspace storage).
+  - `delete_file`: `bool = false` (When true, unlinks the rendered MP4 file only if contained inside `storage/exports/`).
 - **Response Status:** `200 OK` with JSON envelope: `{"success": true, "id": str, "file_unlinked": bool}`.
 - **Errors:** `404 Not Found`, `409 Conflict`.
 

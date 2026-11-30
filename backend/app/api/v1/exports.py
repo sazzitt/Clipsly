@@ -22,6 +22,8 @@ from backend.app.services.subtitles.burn_service import (
     build_mp4_stream_response,
     cancel_burn_in_by_export_id,
     create_and_enqueue_burn_in_job,
+    format_public_export_path,
+    redact_host_paths,
     resolve_export_disk_path,
 )
 
@@ -49,13 +51,14 @@ def _serialize_export(e: ExportJob, clip_title: Optional[str] = None) -> Dict[st
         and resolved.is_file()
         and resolved.stat().st_size > 0
     )
+    safe_output_path = format_public_export_path(e.output_path, fallback_filename=e.output_filename)
     return {
         "id": e.id,
         "clip_id": e.clip_id,
         "clip_title": clip_title,
         "video_id": e.video_id,
         "output_filename": e.output_filename,
-        "output_path": e.output_path,
+        "output_path": safe_output_path,
         "resolution": e.resolution,
         "fps": e.fps,
         "encoder": e.encoder,
@@ -63,7 +66,7 @@ def _serialize_export(e: ExportJob, clip_title: Optional[str] = None) -> Dict[st
         "file_size_bytes": e.file_size_bytes,
         "status": e.status,
         "progress_percent": e.progress_percent,
-        "error_message": e.error_message,
+        "error_message": redact_host_paths(e.error_message) if e.error_message else None,
         "process_pid": e.process_pid,
         "file_exists": file_exists,
         "started_at": e.started_at.isoformat() if e.started_at else None,
@@ -96,10 +99,14 @@ async def trigger_clip_burn_in_export(
     }
 
 
-async def _get_completed_export_file(export_id: str, db: AsyncSession) -> Tuple[ExportJob, Path]:
-    """Loads an export record and validates that it is COMPLETED with a safe, non-empty MP4 file."""
+async def _get_completed_export_file(
+    export_id: str,
+    db: AsyncSession,
+    clip_id: Optional[str] = None,
+) -> Tuple[ExportJob, Path]:
+    """Loads an export record and validates ownership, COMPLETED status, and safe MP4 file."""
     export_job = (await db.execute(select(ExportJob).where(ExportJob.id == export_id))).scalar_one_or_none()
-    if not export_job:
+    if not export_job or (clip_id and export_job.clip_id != clip_id):
         raise NotFoundError(f"Export job with id '{export_id}' was not found.")
 
     if export_job.status != "COMPLETED":
@@ -195,6 +202,7 @@ async def list_exports(
 )
 async def get_export(
     export_id: str,
+    clip_id: Optional[str] = Query(None, description="Optional Clip UUID ownership verification"),
     db: AsyncSession = Depends(get_database)
 ):
     """Retrieves single export job by ID."""
@@ -206,7 +214,7 @@ async def get_export(
     result = await db.execute(stmt)
     row = result.first()
 
-    if not row:
+    if not row or (clip_id and row[0].clip_id != clip_id):
         raise NotFoundError(f"Export job with id '{export_id}' was not found.")
 
     e, c_title = row
@@ -300,10 +308,11 @@ async def cancel_export(
 async def stream_export(
     export_id: str,
     request: Request,
+    clip_id: Optional[str] = Query(None, description="Optional Clip UUID ownership verification"),
     db: AsyncSession = Depends(get_database)
 ):
     """Streams rendered MP4 video only after validated COMPLETED status."""
-    _, resolved_path = await _get_completed_export_file(export_id, db)
+    _, resolved_path = await _get_completed_export_file(export_id, db, clip_id=clip_id)
     return build_mp4_stream_response(request, resolved_path)
 
 
@@ -315,13 +324,15 @@ async def stream_export(
 )
 async def download_export(
     export_id: str,
+    clip_id: Optional[str] = Query(None, description="Optional Clip UUID ownership verification"),
     db: AsyncSession = Depends(get_database)
 ):
     """Serves completed rendered MP4 as an attachment download."""
-    export_job, resolved_path = await _get_completed_export_file(export_id, db)
-    filename = export_job.output_filename or f"{export_job.id}.mp4"
+    export_job, resolved_path = await _get_completed_export_file(export_id, db, clip_id=clip_id)
+    raw_name = export_job.output_filename or f"{export_job.id}.mp4"
+    safe_filename = Path(raw_name).name or f"{export_job.id}.mp4"
     return FileResponse(
         path=str(resolved_path),
         media_type="video/mp4",
-        filename=filename,
+        filename=safe_filename,
     )
