@@ -190,6 +190,9 @@ class JobQueueManager:
 
             if job.job_type == "SUBTITLE_BURN_IN":
                 await mark_queued_burn_in_cancelled(job_id, db)
+            elif job.job_type == "CLIP_GENERATION":
+                from backend.app.services.clip_generation.generator import mark_queued_clip_cancelled
+                await mark_queued_clip_cancelled(job.video_id, db)
 
             job.status = "CANCELLED"
             job.current_step = "Cancelled while queued"
@@ -213,16 +216,15 @@ class JobQueueManager:
                     continue
 
                 async with self._lock:
-                    self._queued_video_ids.discard(video_id)
-
                     # Check if job was cancelled while waiting in queue
                     if job_id in self._cancelled_job_ids:
                         self._cancelled_job_ids.discard(job_id)
+                        self._queued_video_ids.discard(video_id)
                         self._queue.task_done()
                         logger.info("Skipping queued job %s because it was cancelled.", job_id)
                         continue
 
-                    # Also verify status from database
+                    # Also verify status from database while keeping video marked active until promoted
                     async with AsyncSessionLocal() as session:
                         db_job = await session.get(ProcessingJob, job_id)
                         if not db_job or db_job.status == "CANCELLED":
@@ -230,12 +232,18 @@ class JobQueueManager:
                                 from backend.app.services.subtitles.burn_service import mark_queued_burn_in_cancelled
                                 await mark_queued_burn_in_cancelled(job_id, session)
                                 await session.commit()
+                            elif db_job and db_job.job_type == "CLIP_GENERATION":
+                                from backend.app.services.clip_generation.generator import mark_queued_clip_cancelled
+                                await mark_queued_clip_cancelled(db_job.video_id, session)
+                                await session.commit()
+                            self._queued_video_ids.discard(video_id)
                             self._queue.task_done()
                             logger.info("Skipping queued job %s (DB status is terminal or missing).", job_id)
                             continue
 
                     self._current_job_id = job_id
                     self._current_video_id = video_id
+                    self._queued_video_ids.discard(video_id)
 
                 logger.info("Starting execution of queued job %s for video %s", job_id, video_id)
                 try:

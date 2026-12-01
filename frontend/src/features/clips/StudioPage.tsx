@@ -639,6 +639,13 @@ export const StudioPage: React.FC = () => {
       );
 
       if (e.code === "Space") {
+        if (
+          el?.closest(
+            "button, a, [role='button'], [role='radio'], [role='slider'], [contenteditable='true']"
+          )
+        ) {
+          return;
+        }
         e.preventDefault();
         togglePlay();
       } else if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {

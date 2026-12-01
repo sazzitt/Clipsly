@@ -775,3 +775,505 @@ async def test_phase19_1_subtitle_resync_style_preservation_and_out_of_range_gua
         assert resynced["events"][0]["end_ms"] <= 5500
     finally:
         await _cleanup_video_and_assets(v_id, [clip_id] if clip_id else [], src)
+
+
+async def _poll_clip_terminal_19_1_1(async_client: AsyncClient, clip_id: str, timeout_s: float = 30.0) -> dict:
+    """Polls GET /api/v1/clips/{clip_id} until the clip reaches a terminal status."""
+    deadline = asyncio.get_running_loop().time() + timeout_s
+    last_payload: dict = {}
+    while asyncio.get_running_loop().time() < deadline:
+        resp = await async_client.get(f"/api/v1/clips/{clip_id}")
+        assert resp.status_code == 200
+        last_payload = resp.json()
+        if last_payload["status"] in ("COMPLETED", "FAILED", "CANCELLED"):
+            return last_payload
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"Clip {clip_id} did not reach terminal status within {timeout_s}s; last={last_payload}")
+
+
+@pytest.mark.asyncio
+async def test_phase19_1_1_clip_validation_matrix_and_active_export_conflict(
+    async_client: AsyncClient,
+    phase19_source_media: Path,
+):
+    video_id = str(uuid.uuid4())
+    src_copy = settings.UPLOAD_DIR / f"{video_id}.mp4"
+    shutil.copy2(phase19_source_media, src_copy)
+    await _seed_video(video_id, src_copy, duration_seconds=12.0)
+
+    created_clip_ids: list[str] = []
+    try:
+        async def _counts() -> tuple[int, int]:
+            async with AsyncSessionLocal() as session:
+                clips = (
+                    await session.execute(select(Clip).where(Clip.video_id == video_id))
+                ).scalars().all()
+                jobs = (
+                    await session.execute(select(ProcessingJob).where(ProcessingJob.video_id == video_id))
+                ).scalars().all()
+                return len(clips), len(jobs)
+
+        # Boundary acceptance: exact 5000ms minimum duration + 255-char title
+        max_title = "T" * 255
+        boundary_resp = await async_client.post(
+            "/api/v1/clips",
+            json={
+                "video_id": video_id,
+                "title": max_title,
+                "start_ms": 0,
+                "end_ms": 5000,
+                "aspect_ratio_mode": "BLUR_PAD",
+            },
+        )
+        assert boundary_resp.status_code == 201
+        boundary_data = boundary_resp.json()
+        created_clip_ids.append(boundary_data["id"])
+        assert boundary_data["duration_ms"] == 5000
+        assert boundary_data["title"] == max_title
+
+        base_resp = await async_client.post(
+            "/api/v1/clips",
+            json={
+                "video_id": video_id,
+                "title": "Valid Baseline Clip",
+                "start_ms": 1000,
+                "end_ms": 7000,
+                "aspect_ratio_mode": "BLUR_PAD",
+            },
+        )
+        assert base_resp.status_code == 201
+        clip_id = base_resp.json()["id"]
+        created_clip_ids.append(clip_id)
+
+        assert await _counts() == (2, 0)
+
+        create_invalid_cases = [
+            ("neg_start", {"start_ms": -1, "end_ms": 6000}),
+            ("neg_end", {"start_ms": 0, "end_ms": -100}),
+            ("equal_bounds", {"start_ms": 2000, "end_ms": 2000}),
+            ("end_before_start", {"start_ms": 7000, "end_ms": 2000}),
+            ("beyond_duration", {"start_ms": 1000, "end_ms": 12001}),
+            ("below_min_5000ms", {"start_ms": 0, "end_ms": 4999}),
+            ("empty_mode", {"start_ms": 0, "end_ms": 6000, "aspect_ratio_mode": ""}),
+            ("whitespace_mode", {"start_ms": 0, "end_ms": 6000, "aspect_ratio_mode": "   "}),
+            ("invalid_mode", {"start_ms": 0, "end_ms": 6000, "aspect_ratio_mode": "AUTO_TRACK"}),
+            ("empty_title", {"start_ms": 0, "end_ms": 6000, "title": ""}),
+            ("whitespace_title", {"start_ms": 0, "end_ms": 6000, "title": "   "}),
+            ("overlong_title", {"start_ms": 0, "end_ms": 6000, "title": "X" * 256}),
+        ]
+
+        for label, overrides in create_invalid_cases:
+            payload = {
+                "video_id": video_id,
+                "title": "Valid Title",
+                "start_ms": 0,
+                "end_ms": 6000,
+                "aspect_ratio_mode": "BLUR_PAD",
+                **overrides,
+            }
+            resp = await async_client.post("/api/v1/clips", json=payload)
+            assert resp.status_code == 422, f"POST /clips {label}: got {resp.status_code} {resp.text}"
+            assert await _counts() == (2, 0), f"DB mutated on POST /clips {label}"
+
+        generate_invalid_cases = [
+            ("neg_start", {"start_ms": -5, "end_ms": 6000}),
+            ("neg_end", {"start_ms": 0, "end_ms": -50}),
+            ("equal_bounds", {"start_ms": 3000, "end_ms": 3000}),
+            ("end_before_start", {"start_ms": 8000, "end_ms": 2000}),
+            ("beyond_duration", {"start_ms": 2000, "end_ms": 12001}),
+            ("below_min_5000ms", {"start_ms": 1000, "end_ms": 5999}),
+            ("empty_mode", {"start_ms": 0, "end_ms": 6000, "conversion_mode": ""}),
+            ("whitespace_mode", {"start_ms": 0, "end_ms": 6000, "conversion_mode": "   "}),
+            ("invalid_mode", {"start_ms": 0, "end_ms": 6000, "conversion_mode": "PAN_SCAN"}),
+            (
+                "conflicting_modes",
+                {
+                    "start_ms": 0,
+                    "end_ms": 6000,
+                    "conversion_mode": "CROP_CENTER",
+                    "aspect_ratio_mode": "FIT_LETTERBOX",
+                },
+            ),
+            ("empty_title", {"start_ms": 0, "end_ms": 6000, "title": ""}),
+            ("whitespace_title", {"start_ms": 0, "end_ms": 6000, "title": "   "}),
+            ("overlong_title", {"start_ms": 0, "end_ms": 6000, "title": "X" * 256}),
+        ]
+
+        for label, overrides in generate_invalid_cases:
+            payload = {
+                "video_id": video_id,
+                "title": "Generated Clip",
+                "start_ms": 0,
+                "end_ms": 6000,
+                "conversion_mode": "BLUR_PAD",
+                **overrides,
+            }
+            resp = await async_client.post("/api/v1/clips/generate", json=payload)
+            assert resp.status_code == 422, f"POST /clips/generate {label}: got {resp.status_code} {resp.text}"
+            assert await _counts() == (2, 0), f"DB mutated on POST /clips/generate {label}"
+
+        async def _assert_baseline_unchanged(ctx: str) -> None:
+            async with AsyncSessionLocal() as session:
+                c = await session.get(Clip, clip_id)
+                assert c is not None
+                assert c.title == "Valid Baseline Clip", ctx
+                assert c.start_ms == 1000, ctx
+                assert c.end_ms == 7000, ctx
+                assert c.duration_ms == 6000, ctx
+                assert c.conversion_mode == "BLUR_PAD", ctx
+                assert c.status == "DRAFT", ctx
+            assert await _counts() == (2, 0), ctx
+
+        mutate_invalid_cases = [
+            ("neg_start", {"start_ms": -1}),
+            ("neg_end", {"end_ms": -1}),
+            ("equal_bounds_explicit", {"start_ms": 4000, "end_ms": 4000}),
+            ("equal_bounds_implicit_end", {"start_ms": 7000}),
+            ("end_before_start", {"start_ms": 8000, "end_ms": 3000}),
+            ("beyond_duration", {"end_ms": 12001}),
+            ("below_min_5000ms", {"start_ms": 1000, "end_ms": 5999}),
+            ("empty_mode", {"conversion_mode": ""}),
+            ("whitespace_mode", {"conversion_mode": "   "}),
+            ("invalid_mode", {"conversion_mode": "BOGUS_MODE"}),
+            (
+                "conflicting_modes",
+                {"conversion_mode": "CROP_CENTER", "aspect_ratio_mode": "FIT_LETTERBOX"},
+            ),
+            ("empty_title", {"title": ""}),
+            ("whitespace_title", {"title": "   "}),
+            ("overlong_title", {"title": "Y" * 256}),
+        ]
+
+        for label, payload in mutate_invalid_cases:
+            patch_resp = await async_client.patch(f"/api/v1/clips/{clip_id}", json=payload)
+            assert patch_resp.status_code == 422, f"PATCH {label}: got {patch_resp.status_code} {patch_resp.text}"
+            await _assert_baseline_unchanged(f"PATCH {label}")
+
+            render_resp = await async_client.post(f"/api/v1/clips/{clip_id}/render", json=payload)
+            assert render_resp.status_code == 422, f"POST /render {label}: got {render_resp.status_code} {render_resp.text}"
+            await _assert_baseline_unchanged(f"POST /render {label}")
+
+        # Boundary positive PATCH to exact 5000ms duration
+        ok_patch = await async_client.patch(
+            f"/api/v1/clips/{clip_id}",
+            json={"start_ms": 1000, "end_ms": 6000, "title": "Updated 5s Clip"},
+        )
+        assert ok_patch.status_code == 200
+        assert ok_patch.json()["duration_ms"] == 5000
+
+        # Active ExportJob conflict enforcement (deterministic 409 + DB untouched)
+        rendered_dummy = settings.CLIPS_DIR / f"{clip_id}.mp4"
+        rendered_dummy.write_bytes(b"VALID_RENDERED_PLACEHOLDER")
+        export_id = str(uuid.uuid4())
+        async with AsyncSessionLocal() as session:
+            c = await session.get(Clip, clip_id)
+            assert c is not None
+            c.status = "COMPLETED"
+            c.output_path = str(rendered_dummy)
+            c.output_filename = rendered_dummy.name
+            c.rendered_start_ms = 1000
+            c.rendered_end_ms = 6000
+            c.rendered_conversion_mode = "BLUR_PAD"
+            session.add(
+                ExportJob(
+                    id=export_id,
+                    clip_id=clip_id,
+                    video_id=video_id,
+                    output_filename=f"{export_id}.mp4",
+                    output_path=str(settings.EXPORT_DIR / f"{export_id}.mp4"),
+                    status="RENDERING",
+                )
+            )
+            await session.commit()
+
+        for active_status in ("RENDERING", "QUEUED"):
+            async with AsyncSessionLocal() as session:
+                exp = await session.get(ExportJob, export_id)
+                assert exp is not None
+                exp.status = active_status
+                await session.commit()
+
+            conflict_patch = await async_client.patch(
+                f"/api/v1/clips/{clip_id}",
+                json={"start_ms": 1500, "end_ms": 7000, "conversion_mode": "CROP_CENTER"},
+            )
+            assert conflict_patch.status_code == 409
+
+            conflict_render = await async_client.post(
+                f"/api/v1/clips/{clip_id}/render",
+                json={"start_ms": 1500, "end_ms": 7000},
+            )
+            assert conflict_render.status_code == 409
+
+            async with AsyncSessionLocal() as session:
+                c = await session.get(Clip, clip_id)
+                assert c is not None
+                assert c.start_ms == 1000
+                assert c.end_ms == 6000
+                assert c.conversion_mode == "BLUR_PAD"
+                assert c.status == "COMPLETED"
+                assert c.rendered_start_ms == 1000
+                assert c.rendered_end_ms == 6000
+                assert c.rendered_conversion_mode == "BLUR_PAD"
+                assert rendered_dummy.read_bytes() == b"VALID_RENDERED_PLACEHOLDER"
+            assert await _counts() == (2, 0)
+    finally:
+        await _cleanup_video_and_assets(video_id, created_clip_ids, src_copy)
+
+
+@pytest.mark.asyncio
+async def test_phase19_1_1_rerender_reliability_matrix(
+    async_client: AsyncClient,
+    phase19_source_media: Path,
+    monkeypatch,
+):
+    import hashlib
+    import sys
+    import backend.app.services.clip_generation.generator as gen_mod
+    from backend.app.services.queue import job_queue
+
+    video_id = str(uuid.uuid4())
+    blocker_video_id = str(uuid.uuid4())
+    src_copy = settings.UPLOAD_DIR / f"{video_id}.mp4"
+    blocker_src = settings.UPLOAD_DIR / f"{blocker_video_id}.mp4"
+    shutil.copy2(phase19_source_media, src_copy)
+    shutil.copy2(phase19_source_media, blocker_src)
+    await _seed_video(video_id, src_copy, duration_seconds=12.0)
+    await _seed_video(blocker_video_id, blocker_src, duration_seconds=12.0)
+
+    clip_id = ""
+    try:
+        # 1. Initial successful real FFmpeg render
+        gen_resp = await async_client.post(
+            "/api/v1/clips/generate",
+            json={
+                "video_id": video_id,
+                "title": "Re-render Reliability Clip",
+                "start_ms": 0,
+                "end_ms": 5500,
+                "conversion_mode": "BLUR_PAD",
+                "force_cpu": True,
+            },
+        )
+        assert gen_resp.status_code == 202
+        clip_id = gen_resp.json()["clip_id"]
+
+        initial_clip = await _poll_clip_terminal_19_1_1(async_client, clip_id, timeout_s=45.0)
+        assert initial_clip["status"] == "COMPLETED"
+        assert initial_clip["rendered_start_ms"] == 0
+        assert initial_clip["rendered_end_ms"] == 5500
+        assert initial_clip["rendered_conversion_mode"] == "BLUR_PAD"
+        assert initial_clip["media_needs_rerender"] is False
+
+        mp4_path = settings.CLIPS_DIR / f"{clip_id}.mp4"
+        temp_path = settings.TEMP_DIR / f"{clip_id}.tmp.mp4"
+        assert mp4_path.exists()
+        initial_bytes = mp4_path.read_bytes()
+        initial_sha = hashlib.sha256(initial_bytes).hexdigest()
+
+        # 2. Structural PATCH updates requested config while preserving rendered_* baseline
+        patch_resp = await async_client.patch(
+            f"/api/v1/clips/{clip_id}",
+            json={"start_ms": 500, "end_ms": 6000, "conversion_mode": "CROP_CENTER"},
+        )
+        assert patch_resp.status_code == 200
+        patched = patch_resp.json()
+        assert patched["status"] == "COMPLETED"
+        assert patched["rendered_start_ms"] == 0
+        assert patched["rendered_end_ms"] == 5500
+        assert patched["rendered_conversion_mode"] == "BLUR_PAD"
+        assert patched["media_needs_rerender"] is True
+
+        def _assert_prior_media_intact(expected_status: str) -> None:
+            assert mp4_path.exists()
+            assert hashlib.sha256(mp4_path.read_bytes()).hexdigest() == initial_sha
+            assert not temp_path.exists()
+
+        # 3. Failed FFmpeg exit during re-render -> FAILED, temp cleaned, prior MP4 + rendered_* intact
+        orig_exec = asyncio.create_subprocess_exec
+        with monkeypatch.context() as mp:
+            async def failing_ffmpeg(*args, **kwargs):
+                if args and args[0] == "ffmpeg":
+                    temp_path.parent.mkdir(parents=True, exist_ok=True)
+                    temp_path.write_bytes(b"CORRUPT_TEMP_OUTPUT")
+                    return await orig_exec(
+                        sys.executable,
+                        "-c",
+                        "import sys; sys.stderr.write('simulated ffmpeg error\\n'); sys.exit(1)",
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                return await orig_exec(*args, **kwargs)
+
+            mp.setattr(gen_mod.asyncio, "create_subprocess_exec", failing_ffmpeg)
+            fail_render = await async_client.post(f"/api/v1/clips/{clip_id}/render", json={})
+            assert fail_render.status_code == 202
+            failed_clip = await _poll_clip_terminal_19_1_1(async_client, clip_id, timeout_s=20.0)
+            assert failed_clip["status"] == "FAILED"
+            assert failed_clip["rendered_start_ms"] == 0
+            assert failed_clip["rendered_end_ms"] == 5500
+            assert failed_clip["rendered_conversion_mode"] == "BLUR_PAD"
+            assert failed_clip["media_needs_rerender"] is True
+            _assert_prior_media_intact("FAILED")
+
+        # 4. Disk-space failure during re-render -> FAILED, prior MP4 + rendered_* intact
+        with monkeypatch.context() as mp:
+            mp.setattr(gen_mod, "shutil_disk_free", lambda _path: 100 * 1024 * 1024)
+            disk_render = await async_client.post(f"/api/v1/clips/{clip_id}/render", json={})
+            assert disk_render.status_code == 202
+            disk_clip = await _poll_clip_terminal_19_1_1(async_client, clip_id, timeout_s=20.0)
+            assert disk_clip["status"] == "FAILED"
+            assert "disk space" in (disk_clip["error_message"] or "").lower()
+            assert disk_clip["rendered_start_ms"] == 0
+            assert disk_clip["rendered_end_ms"] == 5500
+            assert disk_clip["rendered_conversion_mode"] == "BLUR_PAD"
+            assert disk_clip["media_needs_rerender"] is True
+            _assert_prior_media_intact("FAILED")
+
+        # 5. Cancellation BEFORE processing via POST /api/v1/jobs/{job_id}/cancel
+        blocker_started = asyncio.Event()
+        blocker_release = asyncio.Event()
+        blocker_job_id = str(uuid.uuid4())
+
+        async def _blocking_handler():
+            blocker_started.set()
+            await asyncio.wait_for(blocker_release.wait(), timeout=15.0)
+
+        async with AsyncSessionLocal() as session:
+            session.add(
+                ProcessingJob(
+                    id=blocker_job_id,
+                    video_id=blocker_video_id,
+                    job_type="CLIP_GENERATION",
+                    status="QUEUED",
+                    progress_percent=0.0,
+                    current_step="Blocker holding sequential worker",
+                )
+            )
+            await session.commit()
+
+        await job_queue.submit_job(
+            job_id=blocker_job_id,
+            video_id=blocker_video_id,
+            handler=_blocking_handler,
+            job_args=(),
+        )
+        try:
+            await asyncio.wait_for(blocker_started.wait(), timeout=10.0)
+            queued_render = await async_client.post(f"/api/v1/clips/{clip_id}/render", json={})
+            assert queued_render.status_code == 202
+            queued_job_id = queued_render.json()["job_id"]
+            assert queued_render.json()["status"] == "QUEUED"
+
+            job_cancel_resp = await async_client.post(f"/api/v1/jobs/{queued_job_id}/cancel")
+            assert job_cancel_resp.status_code == 200
+            assert job_cancel_resp.json()["status"] == "CANCELLED"
+        finally:
+            blocker_release.set()
+
+        # Let worker skip the cancelled job cleanly
+        for _ in range(40):
+            if not job_queue.is_video_active(video_id) and not job_queue.is_video_active(blocker_video_id):
+                break
+            await asyncio.sleep(0.05)
+
+        pre_cancel_clip = (await async_client.get(f"/api/v1/clips/{clip_id}")).json()
+        assert pre_cancel_clip["status"] == "CANCELLED"
+        assert pre_cancel_clip["rendered_start_ms"] == 0
+        assert pre_cancel_clip["rendered_end_ms"] == 5500
+        assert pre_cancel_clip["rendered_conversion_mode"] == "BLUR_PAD"
+        assert pre_cancel_clip["media_needs_rerender"] is True
+        _assert_prior_media_intact("CANCELLED")
+
+        # 6. Cancellation DURING active FFmpeg processing -> subprocess killed, temp cleaned, prior MP4 intact
+        ffmpeg_started = asyncio.Event()
+        with monkeypatch.context() as mp:
+            async def slow_ffmpeg(*args, **kwargs):
+                if args and args[0] == "ffmpeg":
+                    temp_path.parent.mkdir(parents=True, exist_ok=True)
+                    temp_path.write_bytes(b"IN_FLIGHT_TEMP")
+                    proc = await orig_exec(
+                        sys.executable,
+                        "-c",
+                        "import time; time.sleep(30)",
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    ffmpeg_started.set()
+                    return proc
+                return await orig_exec(*args, **kwargs)
+
+            mp.setattr(gen_mod.asyncio, "create_subprocess_exec", slow_ffmpeg)
+            mid_render = await async_client.post(f"/api/v1/clips/{clip_id}/render", json={})
+            assert mid_render.status_code == 202
+            await asyncio.wait_for(ffmpeg_started.wait(), timeout=10.0)
+            await asyncio.sleep(0.05)
+
+            mid_cancel = await async_client.post(f"/api/v1/clips/{clip_id}/cancel")
+            assert mid_cancel.status_code == 200
+            assert mid_cancel.json()["status"] == "CANCELLED"
+
+            mid_clip = await _poll_clip_terminal_19_1_1(async_client, clip_id, timeout_s=15.0)
+            assert mid_clip["status"] == "CANCELLED"
+            assert mid_clip["rendered_start_ms"] == 0
+            assert mid_clip["rendered_end_ms"] == 5500
+            assert mid_clip["rendered_conversion_mode"] == "BLUR_PAD"
+            assert mid_clip["media_needs_rerender"] is True
+            for _ in range(40):
+                if not job_queue.is_video_active(video_id):
+                    break
+                await asyncio.sleep(0.05)
+            _assert_prior_media_intact("CANCELLED")
+
+        # 7. Cancellation NEAR FILE PROMOTION (after validation succeeds, before _atomic_promote_clip_file)
+        orig_validate = gen_mod.validate_clip_output
+        promotion_cancel_hook_ran = asyncio.Event()
+        with monkeypatch.context() as mp:
+            async def cancel_before_promote(*args, **kwargs):
+                probe_res = await orig_validate(*args, **kwargs)
+                assert probe_res.valid is True
+                late_cancel = await async_client.post(f"/api/v1/clips/{clip_id}/cancel")
+                assert late_cancel.status_code == 200
+                promotion_cancel_hook_ran.set()
+                return probe_res
+
+            mp.setattr(gen_mod, "validate_clip_output", cancel_before_promote)
+            late_render = await async_client.post(
+                f"/api/v1/clips/{clip_id}/render",
+                json={"force_cpu": True},
+            )
+            assert late_render.status_code == 202
+
+            await asyncio.wait_for(promotion_cancel_hook_ran.wait(), timeout=30.0)
+            for _ in range(120):
+                if not job_queue.is_video_active(video_id):
+                    break
+                await asyncio.sleep(0.05)
+
+            late_clip = (await async_client.get(f"/api/v1/clips/{clip_id}")).json()
+            assert late_clip["status"] == "CANCELLED"
+            assert late_clip["rendered_start_ms"] == 0
+            assert late_clip["rendered_end_ms"] == 5500
+            assert late_clip["rendered_conversion_mode"] == "BLUR_PAD"
+            assert late_clip["media_needs_rerender"] is True
+            _assert_prior_media_intact("CANCELLED")
+
+        # 8. Clean recovery: final real FFmpeg re-render succeeds in place and promotes rendered_* fields
+        final_render = await async_client.post(
+            f"/api/v1/clips/{clip_id}/render",
+            json={"force_cpu": True},
+        )
+        assert final_render.status_code == 202
+        final_clip = await _poll_clip_terminal_19_1_1(async_client, clip_id, timeout_s=45.0)
+        assert final_clip["status"] == "COMPLETED"
+        assert final_clip["rendered_start_ms"] == 500
+        assert final_clip["rendered_end_ms"] == 6000
+        assert final_clip["rendered_conversion_mode"] == "CROP_CENTER"
+        assert final_clip["media_needs_rerender"] is False
+        assert mp4_path.exists()
+        assert hashlib.sha256(mp4_path.read_bytes()).hexdigest() != initial_sha
+        assert not temp_path.exists()
+    finally:
+        await _cleanup_video_and_assets(video_id, [clip_id] if clip_id else [], src_copy)
+        await _cleanup_video_and_assets(blocker_video_id, [], blocker_src)
+

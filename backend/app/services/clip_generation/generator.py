@@ -38,6 +38,21 @@ _active_processes: Dict[str, asyncio.subprocess.Process] = {}
 _active_temp_files: Dict[str, Path] = {}
 _active_clip_ids: Dict[str, str] = {}
 _cancelled_jobs: Set[str] = set()
+_clip_lifecycle_locks: Dict[tuple, asyncio.Lock] = {}
+
+
+def _get_clip_lifecycle_lock(clip_id: str) -> asyncio.Lock:
+    """Returns a loop-scoped asyncio.Lock serializing clip promotion & cancellation."""
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        loop_id = 0
+    key = (loop_id, clip_id)
+    lock = _clip_lifecycle_locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _clip_lifecycle_locks[key] = lock
+    return lock
 
 
 def _atomic_promote_clip_file(temp_path: Path, final_path: Path) -> None:
@@ -267,45 +282,59 @@ async def execute_clip_generation(
         if not probe_res.valid:
             raise InvalidFileFormatError(f"Generated clip failed validation: {probe_res.error_message}")
 
-        # 11. Atomic replace to final storage path (never unlink existing file before replace succeeds)
-        _atomic_promote_clip_file(temp_path, final_path)
-        temp_path = None  # successfully placed
+        # 11. Serialize terminal promotion/cancellation check so cancel near promotion never overwrites valid output
+        async with _get_clip_lifecycle_lock(clip_id):
+            async with AsyncSessionLocal() as session:
+                j = await session.get(ProcessingJob, job_id)
+                c = await session.get(Clip, clip_id)
 
-        # 12. Update DB records to COMPLETED
-        async with AsyncSessionLocal() as session:
-            j = await session.get(ProcessingJob, job_id)
-            c = await session.get(Clip, clip_id)
+                if (
+                    job_id in _cancelled_jobs
+                    or (j and j.status == "CANCELLED")
+                    or (c and c.status == "CANCELLED")
+                ):
+                    logger.info("Clip generation job %s cancelled near file promotion; preserving existing MP4.", job_id)
+                    if temp_path and temp_path.exists():
+                        try:
+                            temp_path.unlink()
+                        except OSError:
+                            pass
+                    return
 
-            if j:
-                j.status = "COMPLETED"
-                j.progress_percent = 100.0
-                j.current_step = "Completed"
-                j.completed_at = datetime.now(timezone.utc)
+                _atomic_promote_clip_file(temp_path, final_path)
+                temp_path = None  # successfully placed
 
-            if c:
-                c.status = "COMPLETED"
-                c.start_ms = req.start_ms
-                c.end_ms = req.end_ms
-                c.duration_ms = duration_ms
-                c.aspect_ratio_mode = mode
-                c.conversion_mode = mode
-                c.output_path = str(final_path)
-                c.output_filename = output_filename
-                c.width = probe_res.width
-                c.height = probe_res.height
-                c.fps = probe_res.fps
-                c.video_codec = probe_res.video_codec
-                c.audio_codec = probe_res.audio_codec
-                c.file_size_bytes = probe_res.file_size_bytes
-                c.encoding_backend = backend_name
-                c.rendered_start_ms = req.start_ms
-                c.rendered_end_ms = req.end_ms
-                c.rendered_conversion_mode = mode
-                c.error_message = None
-                c.completed_at = datetime.now(timezone.utc)
+                # 12. Update DB records to COMPLETED
+                if j:
+                    j.status = "COMPLETED"
+                    j.progress_percent = 100.0
+                    j.current_step = "Completed"
+                    j.completed_at = datetime.now(timezone.utc)
 
-            await session.commit()
-            logger.info("Clip generation %s completed successfully: %s", clip_id, final_path.name)
+                if c:
+                    c.status = "COMPLETED"
+                    c.start_ms = req.start_ms
+                    c.end_ms = req.end_ms
+                    c.duration_ms = duration_ms
+                    c.aspect_ratio_mode = mode
+                    c.conversion_mode = mode
+                    c.output_path = str(final_path)
+                    c.output_filename = output_filename
+                    c.width = probe_res.width
+                    c.height = probe_res.height
+                    c.fps = probe_res.fps
+                    c.video_codec = probe_res.video_codec
+                    c.audio_codec = probe_res.audio_codec
+                    c.file_size_bytes = probe_res.file_size_bytes
+                    c.encoding_backend = backend_name
+                    c.rendered_start_ms = req.start_ms
+                    c.rendered_end_ms = req.end_ms
+                    c.rendered_conversion_mode = mode
+                    c.error_message = None
+                    c.completed_at = datetime.now(timezone.utc)
+
+                await session.commit()
+                logger.info("Clip generation %s completed successfully: %s", clip_id, final_path.name)
 
     except Exception as exc:
         logger.error("Clip generation job %s failed: %s", job_id, exc)
@@ -342,6 +371,19 @@ def shutil_disk_free(path: Path) -> int:
     return shutil.disk_usage(str(path)).free
 
 
+async def mark_queued_clip_cancelled(video_id: str, db: AsyncSession) -> None:
+    """Marks queued CLIP_GENERATION clips for a video as CANCELLED when cancelled before execution."""
+    res = await db.execute(
+        select(Clip).where(
+            Clip.video_id == video_id,
+            Clip.status == "QUEUED",
+        )
+    )
+    for c in res.scalars().all():
+        c.status = "CANCELLED"
+        c.error_message = "Generation cancelled before execution."
+
+
 async def cancel_clip_generation(job_id: str, db: AsyncSession) -> bool:
     """Safely terminates an actively running or queued clip generation job on Windows."""
     _cancelled_jobs.add(job_id)
@@ -359,7 +401,27 @@ async def cancel_clip_generation(job_id: str, db: AsyncSession) -> bool:
 
     target_clip_id = _active_clip_ids.pop(job_id, None)
 
-    # Clean up temp file
+    if target_clip_id:
+        async with _get_clip_lifecycle_lock(target_clip_id):
+            temp_file = _active_temp_files.pop(job_id, None)
+            if temp_file and temp_file.exists():
+                try:
+                    temp_file.unlink()
+                except OSError:
+                    pass
+            job = await db.get(ProcessingJob, job_id)
+            if job and job.status != "COMPLETED":
+                job.status = "CANCELLED"
+                job.current_step = "Cancelled by user"
+                job.completed_at = datetime.now(timezone.utc)
+            target_clip = await db.get(Clip, target_clip_id)
+            if target_clip and target_clip.status in ("QUEUED", "PROCESSING"):
+                target_clip.status = "CANCELLED"
+                target_clip.error_message = "Generation cancelled by user."
+            await db.commit()
+        return True
+
+    # Clean up temp file if present without clip lock mapping
     temp_file = _active_temp_files.pop(job_id, None)
     if temp_file and temp_file.exists():
         try:
@@ -368,18 +430,12 @@ async def cancel_clip_generation(job_id: str, db: AsyncSession) -> bool:
             pass
 
     job = await db.get(ProcessingJob, job_id)
-    if job:
+    if job and job.status != "COMPLETED":
         job.status = "CANCELLED"
         job.current_step = "Cancelled by user"
         job.completed_at = datetime.now(timezone.utc)
 
-    # Update only the matching clip for this job
-    if target_clip_id:
-        target_clip = await db.get(Clip, target_clip_id)
-        if target_clip and target_clip.status in ("QUEUED", "PROCESSING"):
-            target_clip.status = "CANCELLED"
-            target_clip.error_message = "Generation cancelled by user."
-    elif job:
+    if job:
         res = await db.execute(
             select(Clip).where(
                 Clip.video_id == job.video_id,

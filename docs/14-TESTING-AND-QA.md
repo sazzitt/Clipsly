@@ -800,8 +800,28 @@ Executed against live FastAPI + Vite dev servers in headless Microsoft Edge usin
 
 ---
 
-## 18. Current Status & Next Steps
+## 18. Phase 19.1.1 — Final Clip Editor Regression Verification
 
-- **Status:** **PHASE 19.1 (CLIP EDITOR INTEGRATION, MIGRATION & REGRESSION AUDIT) COMPLETED & VERIFIED.**
-- **Active Suites:** **305 backend pytest tests passing (100%)**, **172 frontend Vitest tests across 20 files passing (100%)**, ESLint clean, TypeScript + Vite build clean (`1687` modules), and live browser + FFprobe E2E verified.
+### 18.1 Verified Fixes & Regression Coverage
+- **Cancellation & Queue Concurrency Hardening:**
+  - `backend/app/services/clip_generation/generator.py`: Serialized `_atomic_promote_clip_file` and DB `COMPLETED` transition behind per-clip `_get_clip_lifecycle_lock(clip_id)` with post-validation `_cancelled_jobs` and DB `CANCELLED` re-checks so late cancellation near file promotion cannot overwrite an existing valid clip MP4 or revert status to `COMPLETED`; added `mark_queued_clip_cancelled`.
+  - `backend/app/services/queue.py`: Wired `mark_queued_clip_cancelled` for pre-execution `CLIP_GENERATION` cancellation via `/api/v1/jobs/{job_id}/cancel` (`cancel_job` + `_worker_loop`), and kept `video_id` in `_queued_video_ids` through the async DB cancellation check so `is_video_active(video_id)` has zero gap before `_current_video_id` assignment.
+- **Studio Keyboard Accessibility Isolation:**
+  - `frontend/src/features/clips/StudioPage.tsx`: Updated the global `Space` key handler to skip interactive controls matching `button, a, [role='button'], [role='radio'], [role='slider'], [contenteditable='true']` so focused buttons, framing radios, sliders, and timeline events do not unexpectedly toggle video playback.
+- **Regression Tests Added:**
+  - `backend/tests/test_clip_editor_phase19.py` (8 tests total): Added `test_phase19_1_1_clip_validation_matrix_and_active_export_conflict` (9 validation dimensions + 5000ms/255-char boundaries across `POST /clips`, `POST /clips/generate`, `PATCH /clips/{id}`, and `POST /clips/{id}/render` with DB invariance checks and deterministic `409` on active `QUEUED`/`RENDERING` `ExportJob`) and `test_phase19_1_1_rerender_reliability_matrix` (real FFmpeg render, failed FFmpeg exit, `<1GB` disk-space failure, pre-execution `/jobs/{id}/cancel`, active-FFmpeg `/clips/{id}/cancel`, late cancellation inside `validate_clip_output` before atomic promotion, byte-for-byte MP4 preservation, temp cleanup, `rendered_*`/`media_needs_rerender` consistency, and final clean re-render).
+  - `frontend/src/test/clip-editor-phase19.test.tsx` (11 tests total): Tightened Test 9 to assert exact `History Step 3` oldest-snapshot retention across 32 edits and added Test 11 verifying Save/Discard round-trip, reload reset, clean vs dirty `beforeunload`, `<Link>` leave confirmation dismiss vs accept, `Space` key isolation on controls, and `?v=1` preview stream cache-busting on re-render.
+
+### 18.2 Final Verification Results (After Final Edits)
+- **Backend (`.\.venv\Scripts\pytest.exe -v`):** **307 passed in 151.42s (0:02:31)** (`exit 0`).
+- **Frontend (`npx vitest run`):** **20 test files passed (20), 173 tests passed (173) in 20.56s**.
+- **Lint & Production Build (`npm run lint`, `npm run build`):** ESLint clean (`0` errors, `0` warnings); `tsc -b && vite build` (`vite v6.4.6`) compiled **1687 modules** in **11.54s** (`dist/assets/index-CWYJVNjf.js` `637.17 kB`, `dist/assets/index-BYL5cGlj.css` `55.25 kB`, `dist/index.html` `0.91 kB`).
+- **Live Browser & FFprobe E2E (`verify_phase19_1_1_live.py` on `18019` / `5189`):** Verified temporary clip lifecycle on `5d950226-7275-4cfd-856d-4a13f870cf8e.mp4` (`SHA-256` unchanged: `39e85cfead1ac3e6aa157a6d3377b7e27aaa41a0d2c56c10d6788948565f5a04`), live Discard, bounded 30-snapshot Undo/Redo (`Browser Step 3..32`), leave confirmation dismiss/accept & reload reset, `Space` isolation on framing radio and timeline subtitle events, Arrow/Shift trim (`10.90s`), Save + in-place `CROP_CENTER` re-render updating `<source src="...?v=1">`, FFprobe validation (`1080x1920 h264/aac`, `9.40s`), and zero console/page errors.
+
+---
+
+## 19. Current Status & Next Steps
+
+- **Status:** **PHASE 19.1.1 (FINAL CLIP EDITOR REGRESSION VERIFICATION) COMPLETED & VERIFIED.**
+- **Active Suites:** **307 backend pytest tests passing (100%)**, **173 frontend Vitest tests across 20 files passing (100%)**, ESLint clean, TypeScript + Vite build clean (`1687` modules), and live browser + FFprobe E2E verified.
 - **Next Phase:** Stop Condition Enforced — awaiting explicit user approval before starting Phase 20.

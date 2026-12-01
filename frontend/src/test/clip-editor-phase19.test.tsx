@@ -634,6 +634,8 @@ describe("Phase 19: Clip Editor, Preview & Export Workstation", () => {
       fireEvent.click(undoBtn);
     }
     expect(undoBtn).toBeDisabled();
+    // Bounded 30-snapshot history kept History Step 3..32 and evicted initial + Steps 1..2
+    expect(screen.getByDisplayValue("History Step 3")).toBeInTheDocument();
     for (let i = 0; i < 29; i++) {
       fireEvent.click(redoBtn);
     }
@@ -686,5 +688,161 @@ describe("Phase 19: Clip Editor, Preview & Export Workstation", () => {
     await waitFor(() => {
       expect(genTrackSpy).toHaveBeenCalledWith("clip-p19-1", { preset_name: "BOLD" });
     });
+  });
+
+  it("11. verifies Save/Discard round-trip, reload reset, beforeunload/Link leave guards, Space key isolation, and stream cache-busting on re-render", async () => {
+    const updatedFromServer: Clip = {
+      ...baseClip,
+      title: "Saved Studio Clip",
+      start_ms: 1500,
+      end_ms: 8500,
+      duration_ms: 7000,
+      conversion_mode: "CROP_CENTER",
+      aspect_ratio_mode: "CROP_CENTER",
+      media_needs_rerender: true,
+    };
+
+    const getSpy = vi.spyOn(api.clips, "get").mockResolvedValue(baseClip);
+    const updateSpy = vi.spyOn(api.clips, "update").mockResolvedValue(updatedFromServer);
+    vi.spyOn(api.clips, "render").mockResolvedValue({
+      job_id: "job-rerender-v1",
+      clip_id: baseClip.id,
+      video_id: baseClip.video_id,
+      status: "QUEUED",
+      message: "Queued",
+      clip: { ...updatedFromServer, status: "QUEUED" },
+    });
+    vi.spyOn(api.jobs, "list").mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      limit: 10,
+      pages: 0,
+    });
+
+    const playSpy = vi.spyOn(HTMLVideoElement.prototype, "play").mockResolvedValue(undefined);
+    const pauseSpy = vi.spyOn(HTMLVideoElement.prototype, "pause").mockImplementation(() => {});
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false);
+
+    const mountStudio = () =>
+      render(
+        <ToastProvider>
+          <MemoryRouter initialEntries={[`/studio/${baseClip.id}`]}>
+            <Routes>
+              <Route path="/studio/:clipId" element={<StudioPage />} />
+              <Route path="/clips" element={<div data-testid="clips-list-route">Clips Page</div>} />
+            </Routes>
+          </MemoryRouter>
+        </ToastProvider>
+      );
+
+    let view = mountStudio();
+    try {
+      const titleInput = (await screen.findByTestId("clip-title-input")) as HTMLInputElement;
+      const originalTitle = titleInput.value;
+
+      // 1. Clean state: beforeunload must NOT be prevented
+      const cleanUnloadEvent = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(cleanUnloadEvent);
+      expect(cleanUnloadEvent.defaultPrevented).toBe(false);
+
+      // 2. Space key on interactive controls must NOT toggle playback; Space on non-control container toggles play
+      const saveBtn = screen.getByTestId("clip-config-save-btn");
+      saveBtn.focus();
+      fireEvent.keyDown(saveBtn, { key: " ", code: "Space" });
+      const radioCrop = screen.getByTestId("framing-mode-CROP_CENTER");
+      radioCrop.focus();
+      fireEvent.keyDown(radioCrop, { key: " ", code: "Space" });
+      const subEventBtn = screen.getByTestId("timeline-event-ev-p19-1");
+      subEventBtn.focus();
+      fireEvent.keyDown(subEventBtn, { key: " ", code: "Space" });
+      expect(playSpy).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(document.body, { key: " ", code: "Space" });
+      expect(playSpy).toHaveBeenCalledTimes(1);
+
+      // 3. Edit -> Discard reverts cleanly without calling PATCH
+      fireEvent.change(titleInput, { target: { value: "Temporary Unsaved Edit" } });
+      fireEvent.click(radioCrop);
+      expect(screen.getByTestId("clip-config-dirty-badge")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByTestId("clip-config-discard-btn"));
+      expect((screen.getByTestId("clip-title-input") as HTMLInputElement).value).toBe(originalTitle);
+      expect(screen.queryByTestId("clip-config-dirty-badge")).not.toBeInTheDocument();
+      expect(updateSpy).not.toHaveBeenCalled();
+
+      // 4. Dirty state: beforeunload IS prevented and Link confirmation dismiss keeps user in Studio
+      fireEvent.change(screen.getByTestId("clip-title-input"), { target: { value: "Dirty Unsaved Title" } });
+      expect(screen.getByTestId("clip-config-dirty-badge")).toBeInTheDocument();
+
+      const dirtyUnloadEvent = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(dirtyUnloadEvent);
+      expect(dirtyUnloadEvent.defaultPrevented).toBe(true);
+
+      confirmSpy.mockReturnValueOnce(false);
+      fireEvent.click(screen.getByText("Back to Clips"));
+      expect(confirmSpy).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("clips-list-route")).not.toBeInTheDocument();
+      expect((screen.getByTestId("clip-title-input") as HTMLInputElement).value).toBe("Dirty Unsaved Title");
+
+      // 5. Simulate page reload while dirty -> unsaved edits reset cleanly to persisted baseline
+      view.unmount();
+      view = mountStudio();
+      await waitFor(() => {
+        expect((screen.getByTestId("clip-title-input") as HTMLInputElement).value).toBe(originalTitle);
+      });
+      expect(screen.queryByTestId("clip-config-dirty-badge")).not.toBeInTheDocument();
+
+      // 6. Accept Link confirmation when dirty -> navigates to /clips
+      fireEvent.change(screen.getByTestId("clip-title-input"), { target: { value: "Leave Accepted" } });
+      confirmSpy.mockReturnValueOnce(true);
+      fireEvent.click(screen.getByText("Back to Clips"));
+      expect(confirmSpy).toHaveBeenCalledTimes(2);
+      expect(await screen.findByTestId("clips-list-route")).toBeInTheDocument();
+
+      // 7. Full Save + Re-render -> stream URL increments with ?v=1 cache-buster
+      view.unmount();
+      view = mountStudio();
+      await screen.findByTestId("clip-title-input");
+
+      const sourceBefore =
+        screen.getByTestId("clip-video-player").querySelector("source")?.getAttribute("src") ?? "";
+      expect(sourceBefore).not.toContain("?v=");
+
+      fireEvent.change(screen.getByTestId("clip-title-input"), { target: { value: "Saved Studio Clip" } });
+      fireEvent.change(screen.getByTestId("clip-start-input"), { target: { value: "1.5" } });
+      fireEvent.change(screen.getByTestId("clip-end-input"), { target: { value: "8.5" } });
+      fireEvent.click(screen.getByTestId("framing-mode-CROP_CENTER"));
+      fireEvent.click(screen.getByTestId("clip-config-save-btn"));
+
+      await waitFor(() => {
+        expect(updateSpy).toHaveBeenCalledTimes(1);
+      });
+      expect(screen.queryByTestId("clip-config-dirty-badge")).not.toBeInTheDocument();
+
+      getSpy.mockResolvedValue({
+        ...updatedFromServer,
+        status: "COMPLETED",
+        rendered_start_ms: 1500,
+        rendered_end_ms: 8500,
+        rendered_conversion_mode: "CROP_CENTER",
+        media_needs_rerender: false,
+      });
+
+      fireEvent.click(screen.getByTestId("clip-config-rerender-btn"));
+      await waitFor(
+        () => {
+          const sourceAfter =
+            screen.getByTestId("clip-video-player").querySelector("source")?.getAttribute("src") ?? "";
+          expect(sourceAfter).toContain("?v=1");
+        },
+        { timeout: 6000 }
+      );
+    } finally {
+      view.unmount();
+      playSpy.mockRestore();
+      pauseSpy.mockRestore();
+      confirmSpy.mockRestore();
+    }
   });
 });
