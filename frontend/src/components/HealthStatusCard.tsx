@@ -112,17 +112,31 @@ export const HealthStatusCard: React.FC = () => {
             </div>
           </div>
 
-          {/* NVENC Hardware Encoder */}
+          {/* Video Encoder (Runtime NVENC vs CPU Fallback) */}
           <div className="p-4 rounded-lg bg-secondary/50 border border-border/80 flex items-start gap-3">
             <div className="p-2 rounded-md bg-secondary text-foreground shrink-0">
-              <Video className="h-4 w-4 text-emerald-400" />
+              <Video
+                className={`h-4 w-4 ${
+                  (health?.nvenc_runtime_available ?? health?.nvenc_available)
+                    ? "text-emerald-400"
+                    : "text-amber-400"
+                }`}
+              />
             </div>
             <div className="space-y-0.5">
-              <p className="text-xs text-muted-foreground">Hardware Encoder</p>
+              <p className="text-xs text-muted-foreground">Render Encoder</p>
               <p className="text-sm font-medium text-foreground">
-                {health?.nvenc_available ? "FFmpeg h264_nvenc" : "Software x264"}
+                {(health?.nvenc_runtime_available ?? health?.nvenc_available)
+                  ? "FFmpeg h264_nvenc"
+                  : `CPU ${health?.selected_video_encoder || "libx264"}`}
               </p>
-              <p className="text-[11px] text-muted-foreground">NVENC Accelerated</p>
+              <p className="text-[11px] text-muted-foreground">
+                {(health?.nvenc_runtime_available ?? health?.nvenc_available)
+                  ? "NVENC Accelerated"
+                  : health?.nvenc_encoder_present
+                  ? "h264_nvenc listed; CPU fallback active"
+                  : "Software x264 Fallback"}
+              </p>
             </div>
           </div>
 

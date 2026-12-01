@@ -780,8 +780,28 @@ Executed against live FastAPI + Vite dev servers in headless Microsoft Edge usin
 
 ---
 
-## 17. Current Status & Next Steps
+## 17. Phase 19.1 Audit — Integration, Migration & Regression Verification
 
-- **Status:** **PHASE 19 (CLIP EDITOR, PREVIEW & EXPORT) COMPLETED & VERIFIED.**
-- **Active Suites:** **301 backend pytest tests passing (100%)**, **169 frontend Vitest tests across 20 files passing (100%)**, ESLint clean (0 errors, 0 warnings), TypeScript + Vite production build clean (1687 modules), and real browser + FFprobe E2E verified.
-- **Next Phase:** Stop Condition Enforced — awaiting user review before beginning Phase 20.
+### 17.1 Verified Audit Scope & Remediations
+- **Git History & Ancestry (`main` at `4a0e47f`, `origin/main` at `1147e52`):** Verified Phase 18.6 (`5ddc0fa`), 18.6.1 (`1147e52`), and Phase 19 (`4a0e47f`) linear ancestry on `main`. Prior 3-commit ahead reports reflected `main` before `origin/main` pushed to `1147e52`; `4a0e47f` then left `main` 1 commit ahead locally.
+- **Disposable Alembic Migration Audit (`22ca2040e8ea`):** Verified clean `35ab326bb098 -> 22ca2040e8ea` upgrade, `downgrade 35ab326bb098`, re-upgrade `head`, pre-Phase 19 null `rendered_*` row preservation (`COMPLETED` & `DRAFT`), and SQLite DDL rollback consistency on an isolated temporary DB (`data/clipsly.db` untouched at `22ca2040e8ea (head)`).
+- **Reproduced Defects Fixed:**
+  - Removed pre-replace `final_path.unlink()` in `generator.py` (`_atomic_promote_clip_file`) so failed/EXDEV `os.replace` preserves previously valid intermediate MP4s; scoped `cancel_clip_generation` to the active job's clip; persisted FFmpeg-encoded `req` bounds as `rendered_*`; updated `_serialize_clip` so `media_needs_rerender` stays accurate across `FAILED`/`CANCELLED`/`QUEUED`/`PROCESSING` transitions.
+  - Added strict validation on `PATCH /api/v1/clips/{clip_id}` `status` and conflicting framing modes.
+  - Preserved `custom_style_overrides`, `is_enabled`, and active styling preset (`styleConfig.preset_name`) across explicit transcript re-sync; added out-of-range subtitle event protection (`ConflictError` in `burn_service.py` + non-destructive warning/burn-block in `StudioPage.tsx`) without modifying or discarding user-edited events.
+  - Fixed decimal keystroke typing in `ClipConfigPanel.tsx`, clip-switch workspace isolation in `StudioPage.tsx` & `useSubtitleWorkstation.ts`, focus-aware `Ctrl+Z`/`Ctrl+Y`, unsaved navigation confirmation, and keyboard arrow controls on timeline trim/subtitle handles.
+  - Fixed hardware accuracy across `/api/v1/system/hardware`, `/api/v1/system/health`, `/api/v1/system/dashboard`, and UI cards (`HealthStatusCard`, `DashboardSystemStatus`, `DashboardHeader`, `DashboardHardware`, `DashboardQuickActions`, `DashboardMetrics`, `SettingsPage`): host FFmpeg `9.0.2` compiles `h264_nvenc` (`nvenc_encoder_present=true`) while local driver exposes NVENC API `13.0` (`nvenc_runtime_available=false`), so `selected_video_encoder` reports `"libx264"` honestly rather than claiming active GPU acceleration.
+
+### 17.2 Final Automated Quality Gates (After Final Edits)
+- **Backend (`.\.venv\Scripts\pytest.exe -v`):** **305 passed in 134.14s** (`exit 0`), including **6 tests** in `backend/tests/test_clip_editor_phase19.py` and **4 tests** in `backend/tests/test_system_api.py`.
+- **Frontend (`npx vitest run`):** **20 test files passed (20), 172 tests passed (172) in 24.98s**, including **10 tests** in `frontend/src/test/clip-editor-phase19.test.tsx`, **4 tests** in `health.test.tsx`, and **5 tests** in `dashboard.test.tsx`.
+- **Lint & Production Build (`npm run lint`, `npm run build`):** ESLint clean (0 errors, 0 warnings); `tsc -b` clean; Vite `v6.4.6` compiled **1687 modules** in **12.08s** (`dist/assets/index-aplU7wAT.js` 637.04 kB, `dist/assets/index-BYL5cGlj.css` 55.25 kB).
+- **Live Browser E2E Verification (`verify_phase19_1_live.py`):** Verified `/`, `/settings`, and `/studio/{clip_id}` in headless Microsoft Edge with real media (`5d950226-7275-4cfd-856d-4a13f870cf8e.mp4` unchanged SHA-256), real keystroke decimal editing, keyboard trim handles, `BOLD` preset preservation across explicit re-sync, burn-in MP4 export via `libx264` (`Render Time: 3.3s`), Final Rendered Preview (`0` DOM overlays), and zero console/page errors.
+
+---
+
+## 18. Current Status & Next Steps
+
+- **Status:** **PHASE 19.1 (CLIP EDITOR INTEGRATION, MIGRATION & REGRESSION AUDIT) COMPLETED & VERIFIED.**
+- **Active Suites:** **305 backend pytest tests passing (100%)**, **172 frontend Vitest tests across 20 files passing (100%)**, ESLint clean, TypeScript + Vite build clean (`1687` modules), and live browser + FFprobe E2E verified.
+- **Next Phase:** Stop Condition Enforced — awaiting explicit user approval before starting Phase 20.

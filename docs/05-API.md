@@ -90,7 +90,7 @@ Every non-2xx HTTP response adheres strictly to this format:
 ## 4. Module A: Application & System Endpoints
 
 ### 4.1 `GET /api/v1/system/health`
-- **Purpose:** Verifies backend availability, database connection, and CUDA/NVENC status.
+- **Purpose:** Verifies backend availability, database connection, CUDA availability, and runtime NVENC vs. CPU encoder compatibility.
 - **Request Parameters:** None.
 - **Response Status:** `200 OK`.
 - **Response Schema (`SystemHealthResponse`):**
@@ -100,7 +100,11 @@ Every non-2xx HTTP response adheres strictly to this format:
     "version": "1.0.0",
     "database_connected": true,
     "cuda_available": true,
-    "nvenc_available": true,
+    "nvenc_available": false,
+    "nvenc_encoder_present": true,
+    "nvenc_runtime_available": false,
+    "selected_video_encoder": "libx264",
+    "nvenc_fallback_reason": "Driver does not support the required nvenc API version.",
     "active_jobs_count": 0,
     "uptime_seconds": 1420.5
   }
@@ -122,9 +126,9 @@ Every non-2xx HTTP response adheres strictly to this format:
   ```
 
 ### 4.3 `GET /api/v1/system/hardware`
-- **Purpose:** Real-time hardware telemetry for the frontend UI resource badge.
+- **Purpose:** Real-time hardware telemetry plus FFmpeg encoder presence vs. verified runtime NVENC initialization status (`libx264` CPU fallback when runtime init fails).
 - **Response Status:** `200 OK`.
-- **Response Schema (`HardwareTelemetryResponse`):**
+- **Response Schema (`SystemHardwareTelemetry`):**
   ```json
   {
     "gpu_vram_used_mb": 940,
@@ -134,7 +138,11 @@ Every non-2xx HTTP response adheres strictly to this format:
     "cpu_load_percent": 18.5,
     "system_ram_used_gb": 7.2,
     "system_ram_total_gb": 16.0,
-    "ssd_free_space_gb": 128.4
+    "ssd_free_space_gb": 128.4,
+    "nvenc_encoder_present": true,
+    "nvenc_runtime_available": false,
+    "selected_video_encoder": "libx264",
+    "nvenc_fallback_reason": "Driver does not support the required nvenc API version."
   }
   ```
 

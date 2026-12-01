@@ -142,6 +142,68 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
     };
   };
 
+  const nudgeClipTrimKeyDown = (
+    e: React.KeyboardEvent,
+    type: "clip-move" | "clip-resize-start" | "clip-resize-end"
+  ) => {
+    if (
+      !onChangeClipBounds ||
+      !sourceDurationMs ||
+      sourceDurationMs <= 0 ||
+      clipStartMs === undefined ||
+      clipEndMs === undefined
+    ) {
+      return;
+    }
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const stepMs = e.shiftKey ? 1000 : 100;
+    const delta = e.key === "ArrowRight" ? stepMs : -stepMs;
+    const minClipDuration = 5000;
+
+    if (type === "clip-move") {
+      const span = clipEndMs - clipStartMs;
+      let nextStart = Math.max(0, clipStartMs + delta);
+      let nextEnd = nextStart + span;
+      if (nextEnd > sourceDurationMs) {
+        nextEnd = sourceDurationMs;
+        nextStart = Math.max(0, nextEnd - span);
+      }
+      onChangeClipBounds(nextStart, nextEnd, true);
+    } else if (type === "clip-resize-start") {
+      const maxAllowedStart = Math.max(0, clipEndMs - minClipDuration);
+      const nextStart = Math.max(0, Math.min(maxAllowedStart, clipStartMs + delta));
+      onChangeClipBounds(nextStart, clipEndMs, true);
+    } else if (type === "clip-resize-end") {
+      const minAllowedEnd = Math.min(sourceDurationMs, clipStartMs + minClipDuration);
+      const nextEnd = Math.min(sourceDurationMs, Math.max(minAllowedEnd, clipEndMs + delta));
+      onChangeClipBounds(clipStartMs, nextEnd, true);
+    }
+  };
+
+  const nudgeSubtitleKeyDown = (
+    e: React.KeyboardEvent,
+    ev: SubtitleEvent,
+    type: "move" | "resize-left" | "resize-right"
+  ) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    e.stopPropagation();
+    const stepMs = e.shiftKey ? 1000 : 100;
+    const delta = e.key === "ArrowRight" ? stepMs : -stepMs;
+    if (type === "move") {
+      const span = ev.end_ms - ev.start_ms;
+      const nextStart = Math.max(0, ev.start_ms + delta);
+      onUpdateEventTiming(ev.id, nextStart, nextStart + span, true);
+    } else if (type === "resize-left") {
+      onUpdateEventTiming(ev.id, Math.max(0, ev.start_ms + delta), ev.end_ms, true);
+    } else {
+      onUpdateEventTiming(ev.id, ev.start_ms, Math.max(ev.start_ms + 50, ev.end_ms + delta), true);
+    }
+  };
+
   const handleClipTrimMouseDown = (
     e: React.MouseEvent,
     type: "clip-move" | "clip-resize-start" | "clip-resize-end"
@@ -429,8 +491,15 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                 const spanPct = Math.max(1, endPct - startPct);
                 return (
                   <div
+                    role="slider"
+                    tabIndex={onChangeClipBounds ? 0 : -1}
+                    aria-label="Source clip trim window"
+                    aria-valuemin={0}
+                    aria-valuemax={sourceDurationMs}
+                    aria-valuenow={clipStartMs}
                     onMouseDown={(e) => handleClipTrimMouseDown(e, "clip-move")}
-                    className={`absolute top-0.5 bottom-0.5 rounded border border-violet-500/80 bg-violet-500/20 flex items-center justify-center px-2 ${
+                    onKeyDown={(e) => nudgeClipTrimKeyDown(e, "clip-move")}
+                    className={`absolute top-0.5 bottom-0.5 rounded border border-violet-500/80 bg-violet-500/20 flex items-center justify-center px-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
                       onChangeClipBounds ? "cursor-grab active:cursor-grabbing" : ""
                     }`}
                     style={{ left: `${startPct}%`, width: `${spanPct}%` }}
@@ -438,9 +507,16 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                   >
                     {onChangeClipBounds && (
                       <div
+                        role="slider"
+                        tabIndex={0}
+                        aria-label="Clip start trim handle"
+                        aria-valuemin={0}
+                        aria-valuemax={clipEndMs}
+                        aria-valuenow={clipStartMs}
                         onMouseDown={(e) => handleClipTrimMouseDown(e, "clip-resize-start")}
-                        className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize bg-violet-500/70 hover:bg-violet-400 rounded-l flex items-center justify-center"
-                        title="Drag to trim clip start"
+                        onKeyDown={(e) => nudgeClipTrimKeyDown(e, "clip-resize-start")}
+                        className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize bg-violet-500/70 hover:bg-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-l flex items-center justify-center"
+                        title="Drag or use Left/Right arrows to trim clip start"
                         data-testid="clip-trim-handle-start"
                       />
                     )}
@@ -449,9 +525,16 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                     </span>
                     {onChangeClipBounds && (
                       <div
+                        role="slider"
+                        tabIndex={0}
+                        aria-label="Clip end trim handle"
+                        aria-valuemin={clipStartMs}
+                        aria-valuemax={sourceDurationMs}
+                        aria-valuenow={clipEndMs}
                         onMouseDown={(e) => handleClipTrimMouseDown(e, "clip-resize-end")}
-                        className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize bg-violet-500/70 hover:bg-violet-400 rounded-r flex items-center justify-center"
-                        title="Drag to trim clip end"
+                        onKeyDown={(e) => nudgeClipTrimKeyDown(e, "clip-resize-end")}
+                        className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize bg-violet-500/70 hover:bg-violet-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-r flex items-center justify-center"
+                        title="Drag or use Left/Right arrows to trim clip end"
                         data-testid="clip-trim-handle-end"
                       />
                     )}
@@ -496,28 +579,44 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
           </div>
 
           {/* Subtitle Event Blocks Track */}
-          <div className="relative h-[84px] p-1.5 flex items-center">
+          <div className="relative h-[84px] p-1.5 flex items-center overflow-hidden">
             {events.map((ev, idx) => {
-              const leftPct = clipDurationMs > 0 ? (ev.start_ms / clipDurationMs) * 100 : 0;
-              const widthPct =
+              const rawLeftPct = clipDurationMs > 0 ? (ev.start_ms / clipDurationMs) * 100 : 0;
+              const leftPct = Math.max(0, Math.min(98, rawLeftPct));
+              const rawWidthPct =
                 clipDurationMs > 0
                   ? Math.max(0.5, ((ev.end_ms - ev.start_ms) / clipDurationMs) * 100)
                   : 5;
+              const widthPct = Math.max(1, Math.min(100 - leftPct, rawWidthPct));
 
               const isSelected = ev.id === selectedEventId;
+              const isOutOfRange = clipDurationMs > 0 && ev.end_ms > clipDurationMs;
               const isActive =
                 currentTimeMs >= ev.start_ms && currentTimeMs <= ev.end_ms;
 
               return (
                 <div
                   key={ev.id}
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Subtitle event ${idx + 1}: ${ev.text}`}
                   data-event-block
                   data-testid={`timeline-event-${ev.id}`}
                   data-start-ms={ev.start_ms}
                   data-end-ms={ev.end_ms}
                   onMouseDown={(e) => handleEventMouseDown(e, ev, "move")}
-                  className={`absolute top-2 bottom-2 rounded-md flex flex-col justify-between p-1.5 cursor-grab active:cursor-grabbing border transition-colors ${
-                    isSelected
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      onSelectEvent(ev.id);
+                    } else {
+                      nudgeSubtitleKeyDown(e, ev, "move");
+                    }
+                  }}
+                  className={`absolute top-2 bottom-2 rounded-md flex flex-col justify-between p-1.5 cursor-grab active:cursor-grabbing border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary ${
+                    isOutOfRange
+                      ? "bg-amber-950/60 border-amber-500/80 text-amber-200"
+                      : isSelected
                       ? "bg-primary/25 border-primary shadow-md shadow-primary/20 z-10"
                       : isActive
                       ? "bg-violet-950/70 border-violet-500/80 text-zinc-200"
@@ -531,9 +630,16 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
                 >
                   {/* Left Resize Handle */}
                   <div
+                    role="slider"
+                    tabIndex={0}
+                    aria-label={`Adjust start time for subtitle ${idx + 1}`}
+                    aria-valuemin={0}
+                    aria-valuemax={ev.end_ms}
+                    aria-valuenow={ev.start_ms}
                     onMouseDown={(e) => handleEventMouseDown(e, ev, "resize-left")}
-                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-primary/50 rounded-l flex items-center justify-center group"
-                    title="Drag to adjust start time"
+                    onKeyDown={(e) => nudgeSubtitleKeyDown(e, ev, "resize-left")}
+                    className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-l flex items-center justify-center group"
+                    title="Drag or use arrows to adjust start time"
                     data-testid={`resize-left-${ev.id}`}
                   >
                     <div className="w-0.5 h-3 bg-zinc-500 group-hover:bg-primary rounded" />
@@ -562,9 +668,16 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
 
                   {/* Right Resize Handle */}
                   <div
+                    role="slider"
+                    tabIndex={0}
+                    aria-label={`Adjust end time for subtitle ${idx + 1}`}
+                    aria-valuemin={ev.start_ms}
+                    aria-valuemax={clipDurationMs}
+                    aria-valuenow={ev.end_ms}
                     onMouseDown={(e) => handleEventMouseDown(e, ev, "resize-right")}
-                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-primary/50 rounded-r flex items-center justify-center group"
-                    title="Drag to adjust end time"
+                    onKeyDown={(e) => nudgeSubtitleKeyDown(e, ev, "resize-right")}
+                    className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white rounded-r flex items-center justify-center group"
+                    title="Drag or use arrows to adjust end time"
                     data-testid={`resize-right-${ev.id}`}
                   >
                     <div className="w-0.5 h-3 bg-zinc-500 group-hover:bg-primary rounded" />

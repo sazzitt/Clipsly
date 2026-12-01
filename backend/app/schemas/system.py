@@ -8,7 +8,11 @@ class SystemHealthResponse(BaseModel):
     version: str = Field(..., description="Application version")
     database_connected: bool = Field(..., description="Whether SQLite database connection is operational")
     cuda_available: bool = Field(..., description="Whether NVIDIA CUDA is available on this machine")
-    nvenc_available: bool = Field(..., description="Whether FFmpeg h264_nvenc hardware acceleration is available")
+    nvenc_available: bool = Field(..., description="Whether runtime FFmpeg h264_nvenc encoding succeeds on GPU/driver")
+    nvenc_encoder_present: bool = Field(False, description="Whether h264_nvenc appears in ffmpeg -encoders output")
+    nvenc_runtime_available: bool = Field(False, description="Whether h264_nvenc runtime initialization succeeds")
+    selected_video_encoder: str = Field("libx264", description="Actual video encoder selected by render pipeline")
+    nvenc_fallback_reason: Optional[str] = Field(None, description="Diagnostic reason when h264_nvenc falls back to CPU libx264")
     active_jobs_count: int = Field(0, description="Number of currently executing background jobs")
     uptime_seconds: float = Field(..., description="Total backend uptime in seconds")
 
@@ -33,6 +37,10 @@ class SystemHardwareTelemetry(BaseModel):
     system_ram_used_gb: Optional[float] = Field(None, description="System RAM used in GB")
     system_ram_total_gb: Optional[float] = Field(None, description="System RAM total in GB")
     ssd_free_space_gb: float = Field(..., description="Free SSD storage space on storage partition in GB")
+    nvenc_encoder_present: bool = Field(False, description="Whether h264_nvenc appears in ffmpeg -encoders output")
+    nvenc_runtime_available: bool = Field(False, description="Whether h264_nvenc runtime initialization succeeds")
+    selected_video_encoder: str = Field("libx264", description="Actual video encoder selected by render pipeline")
+    nvenc_fallback_reason: Optional[str] = Field(None, description="Diagnostic reason when h264_nvenc falls back to CPU libx264")
 
 
 class SettingsListResponse(BaseModel):

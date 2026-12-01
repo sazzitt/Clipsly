@@ -60,17 +60,31 @@ export const DashboardSystemStatus: React.FC<DashboardSystemStatusProps> = ({ sy
           </div>
         </div>
 
-        {/* NVENC Hardware Encoder */}
+        {/* Video Encoder (Runtime NVENC vs CPU Fallback) */}
         <div className="p-4 rounded-xl bg-card border border-border flex items-start gap-3">
           <div className="p-2 rounded-lg bg-secondary text-foreground shrink-0">
-            <Video className="h-4 w-4 text-emerald-400" />
+            <Video
+              className={`h-4 w-4 ${
+                (system.nvenc_runtime_available ?? system.nvenc_available)
+                  ? "text-emerald-400"
+                  : "text-amber-400"
+              }`}
+            />
           </div>
           <div className="space-y-0.5 min-w-0">
-            <p className="text-xs text-muted-foreground">Hardware Encoder</p>
+            <p className="text-xs text-muted-foreground">Render Encoder</p>
             <p className="text-sm font-medium text-foreground truncate">
-              {system.nvenc_available ? "FFmpeg h264_nvenc" : "Software x264"}
+              {(system.nvenc_runtime_available ?? system.nvenc_available)
+                ? "FFmpeg h264_nvenc"
+                : `CPU ${system.selected_video_encoder || "libx264"}`}
             </p>
-            <p className="text-[11px] text-muted-foreground truncate">NVENC 9:16 Pipeline</p>
+            <p className="text-[11px] text-muted-foreground truncate">
+              {(system.nvenc_runtime_available ?? system.nvenc_available)
+                ? "NVENC 9:16 Pipeline"
+                : system.nvenc_encoder_present
+                ? "NVENC init failed; CPU fallback"
+                : "CPU libx264 9:16 Pipeline"}
+            </p>
           </div>
         </div>
 

@@ -90,4 +90,37 @@ describe("Backend Health State & Telemetry", () => {
       expect(screen.getByText("180.0s")).toBeInTheDocument();
     });
   });
+
+  it("displays CPU libx264 fallback honestly when h264_nvenc runtime init fails", async () => {
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        status: "healthy",
+        version: "1.0.0",
+        database_connected: true,
+        cuda_available: true,
+        nvenc_available: false,
+        nvenc_encoder_present: true,
+        nvenc_runtime_available: false,
+        selected_video_encoder: "libx264",
+        nvenc_fallback_reason: "Driver does not support required NVENC API 13.1.",
+        active_jobs_count: 0,
+        uptime_seconds: 120.0,
+      }),
+    });
+
+    render(
+      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+        <BackendHealthProvider autoPoll={false}>
+          <HealthStatusCard />
+        </BackendHealthProvider>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("CPU libx264")).toBeInTheDocument();
+      expect(screen.getByText(/h264_nvenc listed; CPU fallback active/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByText("FFmpeg h264_nvenc")).not.toBeInTheDocument();
+  });
 });

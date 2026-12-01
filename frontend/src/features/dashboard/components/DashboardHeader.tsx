@@ -35,7 +35,7 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
           </h1>
           <p className="text-sm text-muted-foreground leading-relaxed">
             Local-first AI video clipping workstation running on your local Windows machine. 
-            All Whisper transcriptions, highlight detection, and NVENC rendering happen strictly on-device.
+            All Whisper transcriptions, highlight detection, and MP4 rendering happen strictly on-device.
           </p>
         </div>
 
@@ -94,7 +94,13 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
           <span>VRAM Cap: 4.0 GB</span>
         </div>
         <div>
-          <span>Encoder: h264_nvenc</span>
+          <span>
+            Encoder:{" "}
+            {systemHealth?.selected_video_encoder ||
+              ((systemHealth?.nvenc_runtime_available ?? systemHealth?.nvenc_available)
+                ? "h264_nvenc"
+                : "libx264")}
+          </span>
         </div>
       </div>
     </div>

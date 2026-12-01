@@ -40,7 +40,7 @@ export const DashboardMetrics: React.FC<DashboardMetricsProps> = ({ counts }) =>
     {
       title: "Completed Exports",
       value: counts.completed_exports,
-      subValue: "Rendered via h264_nvenc",
+      subValue: "Verified 9:16 subtitled MP4s",
       icon: <Download className="h-4 w-4 text-primary" />,
       linkTo: "/exports",
       linkLabel: "Export queue",

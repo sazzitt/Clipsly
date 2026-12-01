@@ -210,7 +210,20 @@ async def create_subtitle_track_for_clip(
         max_chars_per_line=request.max_chars_per_line,
     )
 
-    # 4. Deactivate any existing active subtitle tracks for this clip
+    # 4. Preserve styling/enabled configuration from previous active track, then deactivate it
+    prev_track_stmt = select(SubtitleTrack).where(
+        SubtitleTrack.clip_id == clip_id,
+        SubtitleTrack.is_active == True,
+    )
+    prev_track = (await session.execute(prev_track_stmt)).scalars().first()
+    preserved_enabled = prev_track.is_enabled if prev_track is not None else True
+    preserved_overrides = prev_track.custom_style_overrides if prev_track is not None else None
+    preserved_preset = (
+        request.preset_name
+        if "preset_name" in request.model_fields_set and request.preset_name
+        else (prev_track.preset_name if prev_track is not None else request.preset_name)
+    )
+
     stmt_deactivate = (
         update(SubtitleTrack)
         .where(SubtitleTrack.clip_id == clip_id, SubtitleTrack.is_active == True)
@@ -224,13 +237,13 @@ async def create_subtitle_track_for_clip(
         id=track_id,
         clip_id=clip_id,
         transcript_id=transcript.id,
-        preset_name=request.preset_name,
-        is_enabled=True,
+        preset_name=preserved_preset,
+        is_enabled=preserved_enabled,
         is_active=True,
         language=transcript.language or "en",
         ass_file_path=None,
         compile_status="DRAFT",
-        custom_style_overrides=None,
+        custom_style_overrides=preserved_overrides,
     )
     session.add(track)
 

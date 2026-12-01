@@ -52,6 +52,7 @@ export const DashboardHardware: React.FC<DashboardHardwareProps> = ({ hardware }
         </div>
         <span className="text-xs font-mono text-muted-foreground">
           {hasGpu ? "RTX 3050 Laptop GPU (4GB VRAM)" : "CPU Fallback Mode"}
+          {hardware.selected_video_encoder ? ` • Encoder: ${hardware.selected_video_encoder}` : ""}
         </span>
       </div>
 

@@ -575,6 +575,14 @@ async def validate_burn_in_prerequisites(
     if not track.is_enabled:
         raise ValidationError("Subtitles are disabled on the active track for this clip.")
 
+    if clip.duration_ms and clip.duration_ms > 0 and track.events:
+        for ev in track.events:
+            if ev.end_ms > clip.duration_ms:
+                raise ConflictError(
+                    f"Subtitle event timing ({ev.end_ms} ms) exceeds current clip duration ({clip.duration_ms} ms). "
+                    "Re-sync or trim out-of-range subtitles before burning MP4."
+                )
+
     if track.compile_status != "COMPILED":
         raise ConflictError(
             f"Active subtitle track is not compiled (status: '{track.compile_status}'). "

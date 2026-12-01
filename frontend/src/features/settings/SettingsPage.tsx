@@ -63,12 +63,57 @@ export const SettingsPage: React.FC = () => {
                     {health?.cuda_available ? "Yes (Active)" : "No (CPU Fallback)"}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">NVENC Ready:</span>
-                  <span className={health?.nvenc_available ? "text-emerald-400" : "text-amber-400"}>
-                    {health?.nvenc_available ? "Yes (h264_nvenc)" : "No"}
+                <div className="flex justify-between border-b border-border/40 pb-1.5">
+                  <span className="text-muted-foreground">FFmpeg h264_nvenc Compiled:</span>
+                  <span
+                    className={
+                      (health?.nvenc_encoder_present ?? health?.nvenc_available)
+                        ? "text-foreground"
+                        : "text-amber-400"
+                    }
+                  >
+                    {(health?.nvenc_encoder_present ?? health?.nvenc_available) ? "Yes" : "No"}
                   </span>
                 </div>
+                <div className="flex justify-between border-b border-border/40 pb-1.5">
+                  <span className="text-muted-foreground">Runtime NVENC Init:</span>
+                  <span
+                    className={
+                      (health?.nvenc_runtime_available ?? health?.nvenc_available)
+                        ? "text-emerald-400"
+                        : "text-amber-400"
+                    }
+                  >
+                    {(health?.nvenc_runtime_available ?? health?.nvenc_available)
+                      ? "Available (h264_nvenc)"
+                      : "Unavailable"}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground">Selected Render Encoder:</span>
+                  <span
+                    className={
+                      (health?.selected_video_encoder ||
+                        ((health?.nvenc_runtime_available ?? health?.nvenc_available)
+                          ? "h264_nvenc"
+                          : "libx264")) === "h264_nvenc"
+                        ? "text-emerald-400"
+                        : "text-amber-400"
+                    }
+                  >
+                    {(health?.selected_video_encoder ||
+                      ((health?.nvenc_runtime_available ?? health?.nvenc_available)
+                        ? "h264_nvenc"
+                        : "libx264")) === "h264_nvenc"
+                      ? "h264_nvenc (GPU)"
+                      : "libx264 (CPU Fallback)"}
+                  </span>
+                </div>
+                {health?.nvenc_fallback_reason && (
+                  <p className="text-[11px] text-amber-300/90 pt-1 border-t border-border/40 leading-snug">
+                    {health.nvenc_fallback_reason}
+                  </p>
+                )}
               </CardContent>
             </Card>
 

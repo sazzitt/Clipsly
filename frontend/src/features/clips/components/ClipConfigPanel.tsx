@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   SlidersHorizontal,
   Save,
@@ -100,10 +100,15 @@ export const ClipConfigPanel: React.FC<ClipConfigPanelProps> = React.memo(({
   const [endSecStr, setEndSecStr] = useState<string>(() => formatSecondsInput(draft.endMs));
   const [parseWarning, setParseWarning] = useState<string | null>(null);
   const [forceCpu, setForceCpu] = useState<boolean>(false);
+  const focusedFieldRef = useRef<"start" | "end" | null>(null);
 
   useEffect(() => {
-    setStartSecStr(formatSecondsInput(draft.startMs));
-    setEndSecStr(formatSecondsInput(draft.endMs));
+    if (focusedFieldRef.current !== "start") {
+      setStartSecStr(formatSecondsInput(draft.startMs));
+    }
+    if (focusedFieldRef.current !== "end") {
+      setEndSecStr(formatSecondsInput(draft.endMs));
+    }
     setParseWarning(null);
   }, [draft.startMs, draft.endMs]);
 
@@ -220,6 +225,14 @@ export const ClipConfigPanel: React.FC<ClipConfigPanelProps> = React.memo(({
                 min="0"
                 disabled={isClipBusy}
                 value={startSecStr}
+                onFocus={() => {
+                  focusedFieldRef.current = "start";
+                }}
+                onBlur={() => {
+                  focusedFieldRef.current = null;
+                  setStartSecStr(formatSecondsInput(draft.startMs));
+                  setParseWarning(null);
+                }}
                 onChange={(e) => {
                   const val = e.target.value;
                   setStartSecStr(val);
@@ -241,6 +254,14 @@ export const ClipConfigPanel: React.FC<ClipConfigPanelProps> = React.memo(({
                 min="0"
                 disabled={isClipBusy}
                 value={endSecStr}
+                onFocus={() => {
+                  focusedFieldRef.current = "end";
+                }}
+                onBlur={() => {
+                  focusedFieldRef.current = null;
+                  setEndSecStr(formatSecondsInput(draft.endMs));
+                  setParseWarning(null);
+                }}
                 onChange={(e) => {
                   const val = e.target.value;
                   setEndSecStr(val);

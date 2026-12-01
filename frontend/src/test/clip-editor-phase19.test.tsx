@@ -1,6 +1,7 @@
+import React from "react";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import { MemoryRouter, Routes, Route } from "react-router-dom";
+import { MemoryRouter, Routes, Route, useNavigate } from "react-router-dom";
 import { ToastProvider } from "../components/ui/toast";
 import { StudioPage } from "../features/clips/StudioPage";
 import { api, ClipslyApiError } from "../services/api";
@@ -554,6 +555,136 @@ describe("Phase 19: Clip Editor, Preview & Export Workstation", () => {
     await waitFor(() => {
       expect(cancelSpy).toHaveBeenCalledWith("exp-p19-2");
       expect(screen.getByText(/Last burn-in render was cancelled/i)).toBeInTheDocument();
+    });
+  });
+
+  it("9. handles 30-snapshot bounded history, real decimal keystrokes, keyboard trim handles, clip switching, and out-of-range burn guard", async () => {
+    const secondClip: Clip = {
+      ...baseClip,
+      id: "clip-p19-2",
+      title: "Second Clip Workspace",
+      start_ms: 10000,
+      end_ms: 25000,
+      duration_ms: 15000,
+      rendered_start_ms: 10000,
+      rendered_end_ms: 25000,
+    };
+
+    vi.spyOn(api.clips, "get").mockImplementation(async (id: string) =>
+      id === "clip-p19-2" ? secondClip : baseClip
+    );
+    vi.spyOn(api.subtitles, "getTrack").mockImplementation(async (id: string) => {
+      if (id === "clip-p19-2") {
+        throw new ClipslyApiError(404, "No track", "NOT_FOUND");
+      }
+      return baseTrack;
+    });
+
+    const Switcher: React.FC = () => {
+      const nav = useNavigate();
+      return (
+        <button type="button" data-testid="switch-clip-2" onClick={() => nav("/studio/clip-p19-2")}>
+          Switch Clip 2
+        </button>
+      );
+    };
+
+    render(
+      <MemoryRouter initialEntries={["/studio/clip-p19-1"]}>
+        <ToastProvider>
+          <Switcher />
+          <Routes>
+            <Route path="/studio/:clipId" element={<StudioPage />} />
+          </Routes>
+        </ToastProvider>
+      </MemoryRouter>
+    );
+
+    const startInput = (await screen.findByTestId("clip-start-input")) as HTMLInputElement;
+
+    // Simulate real focus + decimal keystroke sequence without auto-formatting clobbering
+    fireEvent.focus(startInput);
+    fireEvent.change(startInput, { target: { value: "3" } });
+    expect(startInput.value).toBe("3");
+    fireEvent.change(startInput, { target: { value: "3.2" } });
+    expect(startInput.value).toBe("3.2");
+    fireEvent.change(startInput, { target: { value: "3.25" } });
+    expect(startInput.value).toBe("3.25");
+    fireEvent.blur(startInput);
+    expect(startInput.value).toBe("3.25");
+
+    // Keyboard trim nudge on timeline handle
+    const endHandle = screen.getByTestId("clip-trim-handle-end");
+    fireEvent.keyDown(endHandle, { key: "ArrowRight", shiftKey: true });
+    expect(screen.getByTestId("clip-duration-readout")).toHaveTextContent("17.75s");
+
+    // Verify beforeunload guard activates when unsaved changes exist
+    const unloadEvent = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(unloadEvent);
+    expect(unloadEvent.defaultPrevented).toBe(true);
+
+    // Stress bounded 30-snapshot history with 32 consecutive edits + repeated undo/redo
+    const titleInput = screen.getByTestId("clip-title-input");
+    for (let i = 1; i <= 32; i++) {
+      fireEvent.change(titleInput, { target: { value: `History Step ${i}` } });
+    }
+    const undoBtn = screen.getByTestId("clip-config-undo-btn");
+    const redoBtn = screen.getByTestId("clip-config-redo-btn");
+    for (let i = 0; i < 29; i++) {
+      fireEvent.click(undoBtn);
+    }
+    expect(undoBtn).toBeDisabled();
+    for (let i = 0; i < 29; i++) {
+      fireEvent.click(redoBtn);
+    }
+    expect(screen.getByDisplayValue("History Step 32")).toBeInTheDocument();
+
+    // Switching route to second clip cleanly isolates workspace state and resets dirty badge
+    fireEvent.click(screen.getByTestId("switch-clip-2"));
+    await waitFor(() => {
+      expect(screen.getByDisplayValue("Second Clip Workspace")).toBeInTheDocument();
+      expect(screen.queryByTestId("clip-config-dirty-badge")).not.toBeInTheDocument();
+      expect(screen.getByTestId("generate-subtitles-btn")).toBeInTheDocument();
+    });
+  });
+
+  it("10. blocks burn-in and displays warning when subtitles exceed shortened clip duration and preserves preset on re-sync", async () => {
+    const shrunkClip: Clip = {
+      ...baseClip,
+      duration_ms: 3500,
+      end_ms: 8500,
+      rendered_end_ms: 8500,
+    };
+    vi.spyOn(api.clips, "get").mockResolvedValue(shrunkClip);
+    vi.spyOn(api.subtitles, "getTrack").mockResolvedValue({
+      ...baseTrack,
+      preset_name: "BOLD",
+    });
+    vi.spyOn(api.subtitles, "getClipStyle").mockResolvedValue({
+      ...baseStyle,
+      preset_name: "BOLD",
+    });
+    const genTrackSpy = vi.spyOn(api.subtitles, "generateTrack").mockResolvedValue({
+      ...baseTrack,
+      preset_name: "BOLD",
+      events: [
+        {
+          ...baseTrack.events[0],
+          end_ms: 3000,
+        },
+      ],
+    });
+
+    renderEditor();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("out-of-range-subtitles-warning")).toBeInTheDocument();
+      expect(screen.getByTestId("trigger-burn-in-btn")).toBeDisabled();
+    });
+
+    fireEvent.click(screen.getByTestId("resync-subtitles-btn"));
+    await waitFor(() => {
+      expect(genTrackSpy).toHaveBeenCalledWith("clip-p19-1", { preset_name: "BOLD" });
     });
   });
 });

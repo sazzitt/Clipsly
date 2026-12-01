@@ -1,7 +1,9 @@
 import asyncio
+import errno
 import logging
 import os
 from pathlib import Path
+import shutil
 import time
 from datetime import datetime, timezone
 from typing import Dict, Optional, Set
@@ -34,7 +36,25 @@ logger = logging.getLogger("clipsly.clip_generation.generator")
 
 _active_processes: Dict[str, asyncio.subprocess.Process] = {}
 _active_temp_files: Dict[str, Path] = {}
+_active_clip_ids: Dict[str, str] = {}
 _cancelled_jobs: Set[str] = set()
+
+
+def _atomic_promote_clip_file(temp_path: Path, final_path: Path) -> None:
+    """Atomically replaces final_path with validated temp_path without deleting final_path prematurely."""
+    try:
+        os.replace(str(temp_path), str(final_path))
+    except OSError as exc:
+        if exc.errno != errno.EXDEV:
+            raise
+        staging_path = final_path.with_suffix(".staging.mp4")
+        try:
+            shutil.copyfile(str(temp_path), str(staging_path))
+            os.replace(str(staging_path), str(final_path))
+            temp_path.unlink(missing_ok=True)
+        except Exception:
+            staging_path.unlink(missing_ok=True)
+            raise
 
 
 async def execute_clip_generation(
@@ -108,6 +128,7 @@ async def execute_clip_generation(
             final_path = settings.CLIPS_DIR / output_filename
             temp_path = settings.TEMP_DIR / f"{clip_id}.tmp.mp4"
             _active_temp_files[job_id] = temp_path
+            _active_clip_ids[job_id] = clip_id
 
             # Remove existing temp file if any
             if temp_path.exists():
@@ -246,13 +267,8 @@ async def execute_clip_generation(
         if not probe_res.valid:
             raise InvalidFileFormatError(f"Generated clip failed validation: {probe_res.error_message}")
 
-        # 11. Atomic replace to final storage path
-        if final_path.exists():
-            try:
-                final_path.unlink()
-            except OSError:
-                pass
-        os.replace(str(temp_path), str(final_path))
+        # 11. Atomic replace to final storage path (never unlink existing file before replace succeeds)
+        _atomic_promote_clip_file(temp_path, final_path)
         temp_path = None  # successfully placed
 
         # 12. Update DB records to COMPLETED
@@ -268,6 +284,11 @@ async def execute_clip_generation(
 
             if c:
                 c.status = "COMPLETED"
+                c.start_ms = req.start_ms
+                c.end_ms = req.end_ms
+                c.duration_ms = duration_ms
+                c.aspect_ratio_mode = mode
+                c.conversion_mode = mode
                 c.output_path = str(final_path)
                 c.output_filename = output_filename
                 c.width = probe_res.width
@@ -277,9 +298,9 @@ async def execute_clip_generation(
                 c.audio_codec = probe_res.audio_codec
                 c.file_size_bytes = probe_res.file_size_bytes
                 c.encoding_backend = backend_name
-                c.rendered_start_ms = c.start_ms
-                c.rendered_end_ms = c.end_ms
-                c.rendered_conversion_mode = c.conversion_mode
+                c.rendered_start_ms = req.start_ms
+                c.rendered_end_ms = req.end_ms
+                c.rendered_conversion_mode = mode
                 c.error_message = None
                 c.completed_at = datetime.now(timezone.utc)
 
@@ -312,12 +333,12 @@ async def execute_clip_generation(
     finally:
         _active_processes.pop(job_id, None)
         _active_temp_files.pop(job_id, None)
+        _active_clip_ids.pop(job_id, None)
         _cancelled_jobs.discard(job_id)
 
 
 def shutil_disk_free(path: Path) -> int:
     """Helper to return free disk space in bytes."""
-    import shutil
     return shutil.disk_usage(str(path)).free
 
 
@@ -336,6 +357,8 @@ async def cancel_clip_generation(job_id: str, db: AsyncSession) -> bool:
         finally:
             _active_processes.pop(job_id, None)
 
+    target_clip_id = _active_clip_ids.pop(job_id, None)
+
     # Clean up temp file
     temp_file = _active_temp_files.pop(job_id, None)
     if temp_file and temp_file.exists():
@@ -350,13 +373,20 @@ async def cancel_clip_generation(job_id: str, db: AsyncSession) -> bool:
         job.current_step = "Cancelled by user"
         job.completed_at = datetime.now(timezone.utc)
 
-    # Also update associated clip
-    stmt = select(Clip).where(Clip.id == job_id)  # or find clip
-    res = await db.execute(select(Clip).where(Clip.status == "PROCESSING"))
-    clips = res.scalars().all()
-    for c in clips:
-        # Check if output_filename or temp file matches
-        if c.id in str(temp_file) or c.status == "PROCESSING":
+    # Update only the matching clip for this job
+    if target_clip_id:
+        target_clip = await db.get(Clip, target_clip_id)
+        if target_clip and target_clip.status in ("QUEUED", "PROCESSING"):
+            target_clip.status = "CANCELLED"
+            target_clip.error_message = "Generation cancelled by user."
+    elif job:
+        res = await db.execute(
+            select(Clip).where(
+                Clip.video_id == job.video_id,
+                Clip.status.in_(["QUEUED", "PROCESSING"]),
+            )
+        )
+        for c in res.scalars().all():
             c.status = "CANCELLED"
             c.error_message = "Generation cancelled by user."
 

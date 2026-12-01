@@ -473,3 +473,305 @@ async def test_phase19_render_validation_and_cancellation(
         assert after_cancel.json()["status"] == "CANCELLED"
     finally:
         await _cleanup_video_and_assets(v_id, [clip_id] if clip_id else [], src)
+
+
+def test_disposable_db_alembic_upgrade_downgrade_and_legacy_rows(tmp_path):
+    """Phase 19.1: Verifies Alembic upgrade/downgrade/re-upgrade on a disposable DB with pre-Phase 19 rows."""
+    import os
+    import sqlite3
+
+    db_path = tmp_path / "disposable_mig.db"
+    alembic_exe = Path(settings.PROJECT_ROOT) / ".venv" / "Scripts" / "alembic.exe"
+    env = os.environ.copy()
+    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{db_path.as_posix()}"
+
+    subprocess.run(
+        [str(alembic_exe), "upgrade", "35ab326bb098"],
+        cwd=str(Path(settings.PROJECT_ROOT) / "backend"),
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    vid_id = str(uuid.uuid4())
+    clip_id = str(uuid.uuid4())
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        """
+        INSERT INTO videos (id, filename, original_filename, file_path, file_size_bytes,
+                            duration_seconds, width, height, aspect_ratio, fps, video_codec, status)
+        VALUES (?, 'leg.mp4', 'leg.mp4', 'storage/uploads/leg.mp4', 1000, 20.0, 1280, 720, '16:9', 30.0, 'h264', 'READY')
+        """,
+        (vid_id,),
+    )
+    conn.execute(
+        """
+        INSERT INTO clips (id, video_id, title, start_ms, end_ms, duration_ms, aspect_ratio_mode,
+                           subtitle_enabled, subtitle_style_preset, subtitle_font_family, subtitle_font_size,
+                           subtitle_primary_color, subtitle_highlight_color, subtitle_outline_color,
+                           subtitle_outline_width, subtitle_vertical_position, status,
+                           output_path, output_filename, conversion_mode)
+        VALUES (?, ?, 'Legacy Clip', 1000, 7000, 6000, 'BLUR_PAD', 1, 'KARAOKE_AMBER', 'Montserrat', 24,
+                '#FFFFFF', '#FFD700', '#000000', 3, 'BOTTOM', 'COMPLETED', 'storage/clips/leg.mp4', 'leg.mp4', 'BLUR_PAD')
+        """,
+        (clip_id, vid_id),
+    )
+    conn.commit()
+    conn.close()
+
+    # Upgrade to head (22ca2040e8ea)
+    subprocess.run(
+        [str(alembic_exe), "upgrade", "head"],
+        cwd=str(Path(settings.PROJECT_ROOT) / "backend"),
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    conn = sqlite3.connect(str(db_path))
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(clips)").fetchall()]
+    row = conn.execute(
+        "SELECT rendered_start_ms, rendered_end_ms, rendered_conversion_mode, status FROM clips WHERE id=?",
+        (clip_id,),
+    ).fetchone()
+    conn.close()
+    assert {"rendered_start_ms", "rendered_end_ms", "rendered_conversion_mode"}.issubset(cols)
+    assert row == (None, None, None, "COMPLETED")
+
+    # Downgrade to 35ab326bb098 & re-upgrade to head
+    subprocess.run(
+        [str(alembic_exe), "downgrade", "35ab326bb098"],
+        cwd=str(Path(settings.PROJECT_ROOT) / "backend"),
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    subprocess.run(
+        [str(alembic_exe), "upgrade", "head"],
+        cwd=str(Path(settings.PROJECT_ROOT) / "backend"),
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    conn = sqlite3.connect(str(db_path))
+    cols_final = [r[1] for r in conn.execute("PRAGMA table_info(clips)").fetchall()]
+    preserved = conn.execute("SELECT title, status FROM clips WHERE id=?", (clip_id,)).fetchone()
+    conn.close()
+    assert "rendered_start_ms" in cols_final
+    assert preserved == ("Legacy Clip", "COMPLETED")
+
+
+@pytest.mark.asyncio
+async def test_phase19_1_rerender_failure_preservation_and_validation_edges(
+    phase19_source_media,
+    tmp_path,
+    async_client: AsyncClient,
+    monkeypatch,
+):
+    """Phase 19.1: Verifies validation edges, atomic replace preservation, temp cleanup, and media_needs_rerender."""
+    import hashlib
+    import os
+    from backend.app.services.clip_generation import generator as gen_mod
+
+    v_id = str(uuid.uuid4())
+    src = tmp_path / f"{v_id}.mp4"
+    shutil.copy(phase19_source_media, src)
+    await _seed_video(v_id, src, duration_seconds=12.0)
+
+    clip_id = None
+    try:
+        gen_res = await async_client.post(
+            "/api/v1/clips/generate",
+            json={
+                "video_id": v_id,
+                "title": "Preservation Target",
+                "start_ms": 0,
+                "end_ms": 6000,
+                "conversion_mode": "BLUR_PAD",
+                "force_cpu": True,
+            },
+        )
+        assert gen_res.status_code == 202
+        clip_id = gen_res.json()["clip_id"]
+        job_id = gen_res.json()["job_id"]
+
+        for _ in range(60):
+            await asyncio.sleep(0.25)
+            j_res = await async_client.get(f"/api/v1/jobs/{job_id}")
+            if j_res.json()["status"] in ("COMPLETED", "FAILED"):
+                break
+
+        clip_file = settings.CLIPS_DIR / f"{clip_id}.mp4"
+        assert clip_file.exists()
+        orig_sha = hashlib.sha256(clip_file.read_bytes()).hexdigest()
+
+        # Validation matrix (status, conflicting framing, negative end, title > 255)
+        for bad_payload in [
+            {"start_ms": -50, "end_ms": 6000},
+            {"start_ms": 0, "end_ms": -50},
+            {"start_ms": 4000, "end_ms": 4000},
+            {"title": "X" * 256},
+            {"conversion_mode": "BLUR_PAD", "aspect_ratio_mode": "CROP_CENTER"},
+            {"status": "NOT_A_REAL_STATUS"},
+        ]:
+            res = await async_client.patch(f"/api/v1/clips/{clip_id}", json=bad_payload)
+            assert res.status_code == 422, f"Expected 422 for {bad_payload}, got {res.status_code}"
+
+        # Mock os.replace failure during in-place promotion -> old valid MP4 MUST survive!
+        real_replace = os.replace
+
+        def fail_promote(src_p, dst_p):
+            if str(dst_p).endswith(f"{clip_id}.mp4"):
+                raise PermissionError("Simulated locked stream handle")
+            return real_replace(src_p, dst_p)
+
+        monkeypatch.setattr(gen_mod.os, "replace", fail_promote)
+        fail_render = await async_client.post(
+            f"/api/v1/clips/{clip_id}/render",
+            json={"start_ms": 1000, "end_ms": 8000, "force_cpu": True},
+        )
+        assert fail_render.status_code == 202
+        fail_job_id = fail_render.json()["job_id"]
+        for _ in range(60):
+            await asyncio.sleep(0.25)
+            j_fail = await async_client.get(f"/api/v1/jobs/{fail_job_id}")
+            if j_fail.json()["status"] in ("COMPLETED", "FAILED"):
+                break
+        assert j_fail.json()["status"] == "FAILED"
+        monkeypatch.undo()
+
+        # Existing intermediate file is untouched, temp file cleaned, media_needs_rerender True!
+        assert clip_file.exists()
+        assert hashlib.sha256(clip_file.read_bytes()).hexdigest() == orig_sha
+        assert not (settings.TEMP_DIR / f"{clip_id}.tmp.mp4").exists()
+
+        after_fail = (await async_client.get(f"/api/v1/clips/{clip_id}")).json()
+        assert after_fail["status"] == "FAILED"
+        assert after_fail["media_needs_rerender"] is True
+        assert after_fail["rendered_start_ms"] == 0
+        assert after_fail["rendered_end_ms"] == 6000
+    finally:
+        await _cleanup_video_and_assets(v_id, [clip_id] if clip_id else [], src)
+
+
+@pytest.mark.asyncio
+async def test_phase19_1_subtitle_resync_style_preservation_and_out_of_range_guard(
+    phase19_source_media,
+    tmp_path,
+    async_client: AsyncClient,
+):
+    """Phase 19.1: Preserves preset/overrides on re-sync and blocks burn-in when events exceed shrunk clip duration."""
+    from backend.app.models.transcript import Transcript
+    from backend.app.models.transcript_segment import TranscriptSegment
+
+    v_id = str(uuid.uuid4())
+    tx_id = str(uuid.uuid4())
+    src = tmp_path / f"{v_id}.mp4"
+    shutil.copy(phase19_source_media, src)
+    await _seed_video(v_id, src, duration_seconds=12.0)
+
+    async with AsyncSessionLocal() as session:
+        session.add(
+            Transcript(
+                id=tx_id,
+                video_id=v_id,
+                language="en",
+                model_name="base",
+                compute_type="float16",
+                full_text="Intro part Later part",
+                word_count=4,
+                segment_count=2,
+                status="COMPLETED",
+                is_active=True,
+            )
+        )
+        session.add_all([
+            TranscriptSegment(
+                id=str(uuid.uuid4()),
+                transcript_id=tx_id,
+                segment_index=0,
+                start_ms=400,
+                end_ms=2600,
+                text="Intro part",
+                words_json=json.dumps([
+                    {"word": "Intro", "start_ms": 400, "end_ms": 1400, "prob": 0.99},
+                    {"word": "part", "start_ms": 1500, "end_ms": 2600, "prob": 0.99},
+                ]),
+            ),
+            TranscriptSegment(
+                id=str(uuid.uuid4()),
+                transcript_id=tx_id,
+                segment_index=1,
+                start_ms=7000,
+                end_ms=9500,
+                text="Later part",
+                words_json=json.dumps([
+                    {"word": "Later", "start_ms": 7000, "end_ms": 8200, "prob": 0.99},
+                    {"word": "part", "start_ms": 8300, "end_ms": 9500, "prob": 0.99},
+                ]),
+            ),
+        ])
+        await session.commit()
+
+    clip_id = None
+    try:
+        gen_res = await async_client.post(
+            "/api/v1/clips/generate",
+            json={
+                "video_id": v_id,
+                "title": "Sync Regression Clip",
+                "start_ms": 0,
+                "end_ms": 10000,
+                "conversion_mode": "BLUR_PAD",
+                "force_cpu": True,
+            },
+        )
+        clip_id = gen_res.json()["clip_id"]
+        job_id = gen_res.json()["job_id"]
+        for _ in range(60):
+            await asyncio.sleep(0.25)
+            if (await async_client.get(f"/api/v1/jobs/{job_id}")).json()["status"] in ("COMPLETED", "FAILED"):
+                break
+
+        # Generate initial track, update style + custom override
+        g1 = await async_client.post(f"/api/v1/clips/{clip_id}/subtitles/generate", json={"preset_name": "KARAOKE_AMBER"})
+        assert g1.status_code == 201
+        assert len(g1.json()["events"]) == 2
+
+        st = await async_client.put(
+            f"/api/v1/clips/{clip_id}/subtitles/style",
+            json={"preset_name": "BOLD", "custom_style_overrides": {"font_size": 76}},
+        )
+        assert st.status_code == 200
+
+        # Shrink clip boundaries & re-render in place (events NOT silently discarded)
+        rr = await async_client.post(
+            f"/api/v1/clips/{clip_id}/render",
+            json={"start_ms": 0, "end_ms": 5500, "force_cpu": True},
+        )
+        rr_job = rr.json()["job_id"]
+        for _ in range(60):
+            await asyncio.sleep(0.25)
+            if (await async_client.get(f"/api/v1/jobs/{rr_job}")).json()["status"] in ("COMPLETED", "FAILED"):
+                break
+
+        # Existing event [7000..9500] still intact in DB, and burn-in is rejected with 409
+        t_cur = (await async_client.get(f"/api/v1/clips/{clip_id}/subtitles")).json()
+        assert len(t_cur["events"]) == 2
+        blocked = await async_client.post(f"/api/v1/clips/{clip_id}/export", json={"force_cpu": True})
+        assert blocked.status_code == 409
+        assert "exceeds current clip duration" in blocked.json()["detail"]
+
+        # Re-sync omitting preset_name preserves BOLD + font_size=76 and syncs events to [0, 5500]
+        g2 = await async_client.post(f"/api/v1/clips/{clip_id}/subtitles/generate", json={})
+        assert g2.status_code == 201
+        resynced = g2.json()
+        assert resynced["preset_name"] == "BOLD"
+        assert resynced["custom_style_overrides"] == {"font_size": 76}
+        assert len(resynced["events"]) == 1
+        assert resynced["events"][0]["end_ms"] <= 5500
+    finally:
+        await _cleanup_video_and_assets(v_id, [clip_id] if clip_id else [], src)

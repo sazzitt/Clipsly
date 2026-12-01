@@ -178,6 +178,9 @@ def _parse_strict_conversion_mode(raw_mode: Optional[str]) -> Optional[str]:
         raise ValidationError(str(exc))
 
 
+VALID_CLIP_STATUSES = {"DRAFT", "QUEUED", "PROCESSING", "COMPLETED", "FAILED", "CANCELLED"}
+
+
 def _resolve_requested_conversion_mode(
     conversion_mode: Optional[str],
     aspect_ratio_mode: Optional[str],
@@ -189,6 +192,9 @@ def _resolve_requested_conversion_mode(
     if parsed_conv is not None and parsed_aspect is not None and parsed_conv != parsed_aspect:
         if prefer_aspect_when_unset:
             return parsed_aspect
+        raise ValidationError(
+            f"Conflicting conversion_mode ('{parsed_conv}') and aspect_ratio_mode ('{parsed_aspect}')."
+        )
     return parsed_conv if parsed_conv is not None else parsed_aspect
 
 
@@ -247,10 +253,10 @@ def _serialize_clip(
         else (current_mode if clip.status == "COMPLETED" else None)
     )
     media_needs_rerender = bool(
-        clip.status == "COMPLETED"
-        and clip.rendered_start_ms is not None
+        clip.rendered_start_ms is not None
         and (
-            clip.rendered_start_ms != clip.start_ms
+            clip.status != "COMPLETED"
+            or clip.rendered_start_ms != clip.start_ms
             or clip.rendered_end_ms != clip.end_ms
             or (clip.rendered_conversion_mode or current_mode) != current_mode
         )
@@ -919,6 +925,16 @@ async def update_clip(
     if resolved_mode is not None:
         clip.aspect_ratio_mode = resolved_mode
         clip.conversion_mode = resolved_mode
+
+    if payload.status is not None:
+        normalized_status = payload.status.strip().upper()
+        if normalized_status not in VALID_CLIP_STATUSES:
+            raise ValidationError(
+                f"Invalid clip status '{payload.status}'. Allowed: {', '.join(sorted(VALID_CLIP_STATUSES))}."
+            )
+        if normalized_status == "COMPLETED" and not clip.output_path:
+            raise ValidationError("Cannot mark clip COMPLETED before an output video file is rendered.")
+        payload.status = normalized_status
 
     update_fields = [
         "subtitle_enabled", "subtitle_style_preset",

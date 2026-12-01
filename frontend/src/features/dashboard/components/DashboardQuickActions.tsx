@@ -29,7 +29,7 @@ export const DashboardQuickActions: React.FC = () => {
     },
     {
       title: "Export Queue",
-      description: "Monitor hardware-accelerated NVENC 9:16 vertical exports.",
+      description: "Monitor 9:16 FFmpeg exports (NVENC or CPU libx264).",
       icon: <Download className="h-4 w-4 text-amber-400" />,
       to: "/exports",
       ariaLabel: "Go to export queue",

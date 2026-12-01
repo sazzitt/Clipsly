@@ -152,6 +152,7 @@ export function useSubtitleWorkstation({
   // Ref pointing to latest events for synchronous drag commit checks
   const eventsRef = useRef<SubtitleEvent[]>([]);
   eventsRef.current = events;
+  const loadedClipIdRef = useRef<string>(clipId);
 
   const setCurrentTimeMs = useCallback((nextMs: number) => {
     const rounded = Math.max(0, Math.round(nextMs));
@@ -206,6 +207,16 @@ export function useSubtitleWorkstation({
   // Fetch track and style configuration
   const loadData = useCallback(async () => {
     if (!clipId) return;
+    if (loadedClipIdRef.current !== clipId) {
+      loadedClipIdRef.current = clipId;
+      setTrack(null);
+      setEvents([]);
+      setStyleConfig(null);
+      setSelectedEventId(null);
+      setCurrentTimeMsState(0);
+      setHistoryState({ stack: [[]], index: 0 });
+      setLastSavedKey("[]");
+    }
     setIsLoading(true);
     setError(null);
 
@@ -217,6 +228,8 @@ export function useSubtitleWorkstation({
       } catch (err) {
         if (err instanceof ClipslyApiError && err.statusCode === 404) {
           loadedTrack = null;
+        } else {
+          throw err;
         }
       }
 
@@ -226,9 +239,12 @@ export function useSubtitleWorkstation({
         setEvents(sorted);
         setHistoryState({ stack: [cloneEvents(sorted)], index: 0 });
         setLastSavedKey(serializeForDirtyCheck(sorted));
+        setSelectedEventId((prev) => (prev && sorted.some((e) => e.id === prev) ? prev : null));
       } else {
         setTrack(null);
         setEvents([]);
+        setStyleConfig(null);
+        setSelectedEventId(null);
         setHistoryState({ stack: [[]], index: 0 });
         setLastSavedKey("[]");
       }
@@ -238,7 +254,7 @@ export function useSubtitleWorkstation({
         const style = await api.subtitles.getClipStyle(clipId);
         setStyleConfig(style);
       } catch {
-        // Style may legitimately be unavailable if clip has no transcript/track
+        setStyleConfig(null);
       }
     } catch (err: unknown) {
       const msg =

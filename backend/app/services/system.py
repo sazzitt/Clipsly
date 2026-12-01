@@ -11,6 +11,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import settings
 from backend.app.core.logging import logger
+from backend.app.services.clip_generation.nvenc import (
+    check_nvenc_hardware_support,
+    get_nvenc_unavailable_reason,
+    is_nvenc_cached,
+)
 from backend.app.models.clip import Clip
 from backend.app.models.export_job import ExportJob
 from backend.app.models.highlight import Highlight
@@ -66,7 +71,9 @@ def check_cuda_available() -> bool:
 
 @functools.lru_cache(maxsize=1)
 def check_nvenc_available() -> bool:
-    """Detects whether FFmpeg has h264_nvenc hardware acceleration enabled."""
+    """Detects whether h264_nvenc is compiled into the FFmpeg binary (`ffmpeg -encoders`).
+    Note: Does NOT guarantee runtime GPU driver initialization succeeds.
+    """
     try:
         ffmpeg_bin = shutil.which("ffmpeg")
         if not ffmpeg_bin:
@@ -81,6 +88,27 @@ def check_nvenc_available() -> bool:
         return "h264_nvenc" in res.stdout
     except Exception:
         return False
+
+
+async def get_encoder_runtime_status() -> Dict[str, Any]:
+    """Distinguishes FFmpeg encoder presence from verified runtime NVENC compatibility."""
+    encoder_present = check_nvenc_available()
+    runtime_available = await check_nvenc_hardware_support() if encoder_present else False
+    selected_encoder = "h264_nvenc" if runtime_available else "libx264"
+    fallback_reason: Optional[str] = None
+    if not runtime_available:
+        if not encoder_present:
+            fallback_reason = "FFmpeg binary does not list h264_nvenc; using CPU libx264."
+        else:
+            fallback_reason = get_nvenc_unavailable_reason() or (
+                "h264_nvenc listed by FFmpeg, but runtime GPU initialization failed; using CPU libx264 fallback."
+            )
+    return {
+        "nvenc_encoder_present": encoder_present,
+        "nvenc_runtime_available": runtime_available,
+        "selected_video_encoder": selected_encoder,
+        "nvenc_fallback_reason": fallback_reason,
+    }
 
 
 @functools.lru_cache(maxsize=1)
@@ -187,6 +215,16 @@ def get_hardware_telemetry() -> SystemHardwareTelemetry:
     except Exception:
         ssd_free_gb = 0.0
 
+    encoder_present = check_nvenc_available()
+    cached_runtime = is_nvenc_cached()
+    runtime_available = bool(cached_runtime) if cached_runtime is not None else False
+    selected_encoder = "h264_nvenc" if runtime_available else "libx264"
+    fallback_reason = None if runtime_available else (
+        get_nvenc_unavailable_reason()
+        if encoder_present
+        else "FFmpeg binary does not list h264_nvenc; using CPU libx264."
+    )
+
     return SystemHardwareTelemetry(
         gpu_vram_used_mb=vram_used,
         gpu_vram_total_mb=vram_total,
@@ -196,7 +234,22 @@ def get_hardware_telemetry() -> SystemHardwareTelemetry:
         system_ram_used_gb=ram_used_gb,
         system_ram_total_gb=ram_total_gb,
         ssd_free_space_gb=ssd_free_gb,
+        nvenc_encoder_present=encoder_present,
+        nvenc_runtime_available=runtime_available,
+        selected_video_encoder=selected_encoder,
+        nvenc_fallback_reason=fallback_reason,
     )
+
+
+async def get_runtime_hardware_telemetry() -> SystemHardwareTelemetry:
+    """Measures live hardware telemetry plus verified FFmpeg runtime encoder compatibility."""
+    encoder_status = await get_encoder_runtime_status()
+    telemetry = get_hardware_telemetry()
+    telemetry.nvenc_encoder_present = encoder_status["nvenc_encoder_present"]
+    telemetry.nvenc_runtime_available = encoder_status["nvenc_runtime_available"]
+    telemetry.selected_video_encoder = encoder_status["selected_video_encoder"]
+    telemetry.nvenc_fallback_reason = encoder_status["nvenc_fallback_reason"]
+    return telemetry
 
 
 async def get_all_settings(session: AsyncSession) -> Dict[str, Any]:
@@ -304,15 +357,18 @@ async def get_dashboard_summary(session: AsyncSession) -> DashboardSummaryRespon
     )
 
     # 3. Hardware Telemetry & System Health
-    hardware = get_hardware_telemetry()
+    hardware = await get_runtime_hardware_telemetry()
     cuda_ok = check_cuda_available()
-    nvenc_ok = check_nvenc_available()
     system_health = SystemHealthResponse(
         status="healthy",
         version=settings.VERSION,
         database_connected=True,
         cuda_available=cuda_ok,
-        nvenc_available=nvenc_ok,
+        nvenc_available=hardware.nvenc_runtime_available,
+        nvenc_encoder_present=hardware.nvenc_encoder_present,
+        nvenc_runtime_available=hardware.nvenc_runtime_available,
+        selected_video_encoder=hardware.selected_video_encoder,
+        nvenc_fallback_reason=hardware.nvenc_fallback_reason,
         active_jobs_count=active_jobs,
         uptime_seconds=get_uptime_seconds(),
     )

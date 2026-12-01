@@ -14,10 +14,10 @@ from backend.app.schemas.system import (
 )
 from backend.app.services.system import (
     check_cuda_available,
-    check_nvenc_available,
     get_all_settings,
     get_dashboard_summary,
-    get_hardware_telemetry,
+    get_encoder_runtime_status,
+    get_runtime_hardware_telemetry,
     get_system_info,
     get_uptime_seconds,
     set_setting,
@@ -31,13 +31,13 @@ router = APIRouter(prefix="/system", tags=["System"])
     response_model=SystemHealthResponse,
     status_code=status.HTTP_200_OK,
     summary="Application Health Check",
-    description="Verifies backend availability, SQLite WAL database connectivity, and hardware acceleration status."
+    description="Verifies backend availability, SQLite WAL database connectivity, and runtime hardware acceleration status."
 )
 async def get_system_health() -> SystemHealthResponse:
-    """Returns the operational status of the backend, database, and hardware encoders."""
+    """Returns the operational status of the backend, database, and runtime encoders."""
     db_ok = await check_db_connection()
     cuda_ok = check_cuda_available()
-    nvenc_ok = check_nvenc_available()
+    enc_status = await get_encoder_runtime_status()
 
     health_status = "healthy" if db_ok else "degraded"
 
@@ -46,7 +46,11 @@ async def get_system_health() -> SystemHealthResponse:
         version=settings.VERSION,
         database_connected=db_ok,
         cuda_available=cuda_ok,
-        nvenc_available=nvenc_ok,
+        nvenc_available=enc_status["nvenc_runtime_available"],
+        nvenc_encoder_present=enc_status["nvenc_encoder_present"],
+        nvenc_runtime_available=enc_status["nvenc_runtime_available"],
+        selected_video_encoder=enc_status["selected_video_encoder"],
+        nvenc_fallback_reason=enc_status["nvenc_fallback_reason"],
         active_jobs_count=0,
         uptime_seconds=get_uptime_seconds(),
     )
@@ -69,11 +73,11 @@ async def get_system_information() -> SystemInfoResponse:
     response_model=SystemHardwareTelemetry,
     status_code=status.HTTP_200_OK,
     summary="Hardware Telemetry Diagnostics",
-    description="Real-time GPU VRAM, compute utilization, physical RAM, and SSD storage measurements."
+    description="Real-time GPU VRAM, compute utilization, physical RAM, SSD storage, and verified encoder compatibility."
 )
 async def get_system_hardware() -> SystemHardwareTelemetry:
-    """Returns real-time telemetry from nvidia-smi and system memory status."""
-    return get_hardware_telemetry()
+    """Returns real-time telemetry and verified NVENC runtime compatibility."""
+    return await get_runtime_hardware_telemetry()
 
 
 @router.get(

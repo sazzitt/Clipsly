@@ -30,6 +30,10 @@ export interface SystemHealth {
   database_connected: boolean;
   cuda_available: boolean;
   nvenc_available: boolean;
+  nvenc_encoder_present?: boolean;
+  nvenc_runtime_available?: boolean;
+  selected_video_encoder?: string;
+  nvenc_fallback_reason?: string | null;
   active_jobs_count: number;
   uptime_seconds: number;
 }
@@ -43,6 +47,10 @@ export interface SystemHardwareTelemetry {
   system_ram_used_gb: number;
   system_ram_total_gb: number;
   ssd_free_space_gb: number;
+  nvenc_encoder_present?: boolean;
+  nvenc_runtime_available?: boolean;
+  selected_video_encoder?: string;
+  nvenc_fallback_reason?: string | null;
 }
 
 export type VideoStatus = "uploaded" | "processing" | "ready" | "failed" | string;

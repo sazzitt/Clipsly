@@ -126,7 +126,17 @@ export const StudioPage: React.FC = () => {
     if (!clipId) return;
     setIsLoading(true);
     setError(null);
+    setActiveJob(null);
+    setActiveExport(null);
+    setExportError(null);
+    setPreviewBurnedExport(false);
+    setIsPlaying(false);
     setIsPlaybackError(false);
+    setPlaybackErrorMessage(null);
+    setMediaRevision(0);
+    lastCompletedAtRef.current = undefined;
+    lastStatusRef.current = undefined;
+    pendingSeekSecRef.current = null;
 
     try {
       const data = await api.clips.get(clipId);
@@ -235,16 +245,25 @@ export const StudioPage: React.FC = () => {
   // Reload HTML5 video stream cleanly after an in-place re-render completes
   const [mediaRevision, setMediaRevision] = useState<number>(0);
   const lastCompletedAtRef = useRef<string | null | undefined>(undefined);
+  const lastStatusRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (clip?.status === "COMPLETED" && clip.completed_at) {
-      if (lastCompletedAtRef.current && lastCompletedAtRef.current !== clip.completed_at) {
+    if (!clip) return;
+    const prevStatus = lastStatusRef.current;
+    const prevCompletedAt = lastCompletedAtRef.current;
+    if (clip.status === "COMPLETED") {
+      const transitionedFromActiveRender = prevStatus === "QUEUED" || prevStatus === "PROCESSING";
+      const completedAtChanged = Boolean(prevCompletedAt && clip.completed_at && prevCompletedAt !== clip.completed_at);
+      if (transitionedFromActiveRender || completedAtChanged) {
         setMediaRevision((r) => r + 1);
         setIsPlaybackError(false);
-        videoRef.current?.load();
+        setPlaybackErrorMessage(null);
       }
-      lastCompletedAtRef.current = clip.completed_at;
+      if (clip.completed_at) {
+        lastCompletedAtRef.current = clip.completed_at;
+      }
     }
-  }, [clip?.status, clip?.completed_at]);
+    lastStatusRef.current = clip.status;
+  }, [clip]);
 
   // Poll active subtitle burn-in export job progress
   useEffect(() => {
@@ -353,10 +372,31 @@ export const StudioPage: React.FC = () => {
   // Generate or re-sync subtitle track from source transcript
   const handleGenerateOrResyncSubtitles = async (isResync = false) => {
     if (!clipId || !clip) return;
+    if (clipConfig.hasUnsavedChanges) {
+      toast({
+        title: "Save Clip Changes First",
+        description: "Save or apply your updated clip boundaries before re-syncing subtitles from the transcript.",
+        variant: "destructive",
+      });
+      return;
+    }
+    if (
+      isResync &&
+      (subtitles.hasUnsavedChanges || subtitles.events.some((ev) => ev.is_modified)) &&
+      !window.confirm(
+        "Re-syncing from the transcript will replace customized subtitle captions and timings while keeping your preset styling. Continue?"
+      )
+    ) {
+      return;
+    }
     setIsGeneratingSubtitles(true);
     try {
       await api.subtitles.generateTrack(clipId, {
-        preset_name: clip.subtitle_style_preset || "KARAOKE_AMBER",
+        preset_name:
+          subtitles.styleConfig?.preset_name ||
+          subtitles.track?.preset_name ||
+          clip.subtitle_style_preset ||
+          "KARAOKE_AMBER",
       });
       await reloadTrack();
       toast({
@@ -406,7 +446,10 @@ export const StudioPage: React.FC = () => {
   const handleLoadedMetadata = () => {
     setIsVideoBuffering(false);
     if (pendingSeekSecRef.current !== null && videoRef.current) {
-      const target = pendingSeekSecRef.current;
+      const rawTarget = Math.max(0, pendingSeekSecRef.current);
+      const dur = videoRef.current.duration;
+      const target =
+        Number.isFinite(dur) && dur > 0 ? Math.min(dur, rawTarget) : rawTarget;
       pendingSeekSecRef.current = null;
       videoRef.current.currentTime = target;
       subtitles.setCurrentTimeMs(Math.round(target * 1000));
@@ -587,28 +630,43 @@ export const StudioPage: React.FC = () => {
   // Global Keyboard shortcuts: Space for play/pause, Ctrl+Z for undo, Ctrl+Y for redo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName?.toLowerCase();
       if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+      const inClipConfigContext = Boolean(
+        el?.closest('[data-testid="clip-config-panel"], [data-testid="clip-source-trim-section"]')
+      );
 
       if (e.code === "Space") {
         e.preventDefault();
         togglePlay();
       } else if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
         e.preventDefault();
-        if (e.shiftKey) {
+        if (inClipConfigContext) {
+          if (e.shiftKey) {
+            if (clipConfig.canRedo) clipConfig.redo();
+          } else {
+            if (clipConfig.canUndo) clipConfig.undo();
+          }
+        } else if (e.shiftKey) {
           if (subtitles.canRedo) subtitles.redo();
         } else {
           if (subtitles.canUndo) subtitles.undo();
         }
       } else if ((e.ctrlKey || e.metaKey) && (e.key === "y" || e.key === "Y")) {
         e.preventDefault();
-        if (subtitles.canRedo) subtitles.redo();
+        if (inClipConfigContext) {
+          if (clipConfig.canRedo) clipConfig.redo();
+        } else if (subtitles.canRedo) {
+          subtitles.redo();
+        }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [subtitles, togglePlay]);
+  }, [clipConfig, subtitles, togglePlay]);
 
   const baseStreamUrl = clipId ? api.clips.getStreamUrl(clipId) : "";
   const streamUrl =
@@ -629,6 +687,19 @@ export const StudioPage: React.FC = () => {
     activeExport && (activeExport.status === "QUEUED" || activeExport.status === "RENDERING")
   );
   const anyUnsavedEdits = clipConfig.hasUnsavedChanges || subtitles.hasUnsavedChanges;
+  const hasOutOfRangeSubtitles = Boolean(
+    clip &&
+      clip.duration_ms > 0 &&
+      subtitles.events.some((ev) => ev.end_ms > clip.duration_ms)
+  );
+  const confirmLeaveIfUnsaved = (e: React.MouseEvent) => {
+    if (
+      anyUnsavedEdits &&
+      !window.confirm("You have unsaved clip or subtitle edits. Discard them and leave Studio?")
+    ) {
+      e.preventDefault();
+    }
+  };
 
   const exportCreatedMs = activeExport?.created_at ? Date.parse(activeExport.created_at) : NaN;
   const clipCompletedMs = clip?.completed_at ? Date.parse(clip.completed_at) : NaN;
@@ -646,6 +717,7 @@ export const StudioPage: React.FC = () => {
     clip?.status === "COMPLETED" &&
       !clipConfig.mediaNeedsRerender &&
       !clipConfig.hasUnsavedChanges &&
+      !hasOutOfRangeSubtitles &&
       subtitles.track &&
       subtitles.track.is_enabled &&
       subtitles.track.compile_status === "COMPILED" &&
@@ -706,7 +778,7 @@ export const StudioPage: React.FC = () => {
 
           {clip && (
             <Button asChild variant="ghost" size="sm" className="gap-1.5 h-8 text-xs">
-              <Link to={`/video/${clip.video_id}`}>
+              <Link to={`/video/${clip.video_id}`} onClick={confirmLeaveIfUnsaved}>
                 <Film className="h-3.5 w-3.5" />
                 <span>Source Video</span>
               </Link>
@@ -714,7 +786,7 @@ export const StudioPage: React.FC = () => {
           )}
 
           <Button asChild variant="outline" size="sm" className="gap-2 h-8 text-xs">
-            <Link to="/clips">
+            <Link to="/clips" onClick={confirmLeaveIfUnsaved}>
               <ArrowLeft className="h-3.5 w-3.5" />
               <span>Back to Clips</span>
             </Link>
@@ -1216,6 +1288,10 @@ export const StudioPage: React.FC = () => {
                   ) : subtitles.track.compile_status !== "COMPILED" ? (
                     <p className="text-amber-400">
                       Subtitle track status is {subtitles.track.compile_status}. Save or compile subtitles first.
+                    </p>
+                  ) : hasOutOfRangeSubtitles ? (
+                    <p className="text-amber-400" data-testid="out-of-range-subtitles-warning">
+                      Some subtitle events exceed the current clip duration ({(clip.duration_ms / 1000).toFixed(1)}s). Re-sync or trim out-of-range subtitles before burning MP4.
                     </p>
                   ) : subtitles.hasUnsavedChanges ? (
                     <p className="text-amber-400" data-testid="unsaved-burn-warning">
