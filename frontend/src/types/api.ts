@@ -374,10 +374,32 @@ export interface ClipGenerationResponse {
   clip: Clip;
 }
 
+export interface ClipUpdateRequest {
+  title?: string;
+  start_ms?: number;
+  end_ms?: number;
+  aspect_ratio_mode?: string;
+  conversion_mode?: string;
+}
+
+export interface ClipRenderRequest {
+  title?: string;
+  start_ms?: number;
+  end_ms?: number;
+  aspect_ratio_mode?: string;
+  conversion_mode?: string;
+  force_cpu?: boolean;
+}
+
 export interface Clip {
   id: string;
   video_id: string;
   video_filename?: string | null;
+  video_duration_ms?: number | null;
+  source_width?: number | null;
+  source_height?: number | null;
+  source_fps?: number | null;
+  source_has_audio?: boolean | null;
   highlight_id?: string | null;
   title: string;
   start_ms: number;
@@ -385,6 +407,10 @@ export interface Clip {
   duration_ms: number;
   aspect_ratio_mode: string;
   conversion_mode?: string;
+  rendered_start_ms?: number | null;
+  rendered_end_ms?: number | null;
+  rendered_conversion_mode?: string | null;
+  media_needs_rerender?: boolean;
   output_path?: string | null;
   output_filename?: string | null;
   width?: number;

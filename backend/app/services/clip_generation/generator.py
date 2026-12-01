@@ -277,6 +277,10 @@ async def execute_clip_generation(
                 c.audio_codec = probe_res.audio_codec
                 c.file_size_bytes = probe_res.file_size_bytes
                 c.encoding_backend = backend_name
+                c.rendered_start_ms = c.start_ms
+                c.rendered_end_ms = c.end_ms
+                c.rendered_conversion_mode = c.conversion_mode
+                c.error_message = None
                 c.completed_at = datetime.now(timezone.utc)
 
             await session.commit()

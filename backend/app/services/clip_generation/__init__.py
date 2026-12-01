@@ -15,12 +15,14 @@ from backend.app.services.clip_generation.schemas import (
     ClipResponse,
     ConversionMode,
     normalize_conversion_mode,
+    validate_conversion_mode,
 )
 from backend.app.services.clip_generation.validator import validate_clip_output
 
 __all__ = [
     "ConversionMode",
     "normalize_conversion_mode",
+    "validate_conversion_mode",
     "ClipGenerationRequest",
     "ClipGenerationJobResponse",
     "ClipProbeResult",

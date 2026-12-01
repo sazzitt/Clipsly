@@ -9,10 +9,10 @@ class ConversionMode(str, Enum):
     FIT_LETTERBOX = "FIT_LETTERBOX"
 
 
-def normalize_conversion_mode(mode: Optional[str]) -> str:
-    """Normalizes various conversion mode aliases to standard canonical enum strings."""
-    if not mode:
-        return ConversionMode.BLUR_PAD.value
+def validate_conversion_mode(mode: Optional[str]) -> str:
+    """Strictly validates and normalizes framing conversion modes."""
+    if mode is None or not mode.strip():
+        raise ValueError("Framing conversion_mode cannot be empty. Allowed: BLUR_PAD, CROP_CENTER, FIT_LETTERBOX.")
     cleaned = mode.strip().upper()
     if cleaned in ("BLUR_PAD", "BLURRED_BACKGROUND", "BLUR", "BLURRED"):
         return ConversionMode.BLUR_PAD.value
@@ -20,7 +20,19 @@ def normalize_conversion_mode(mode: Optional[str]) -> str:
         return ConversionMode.CROP_CENTER.value
     elif cleaned in ("FIT_LETTERBOX", "FIT_WITH_BACKGROUND", "FIT", "LETTERBOX"):
         return ConversionMode.FIT_LETTERBOX.value
-    return ConversionMode.BLUR_PAD.value
+    raise ValueError(
+        f"Unsupported conversion_mode '{mode}'. Supported modes: BLUR_PAD, CROP_CENTER, FIT_LETTERBOX."
+    )
+
+
+def normalize_conversion_mode(mode: Optional[str]) -> str:
+    """Normalizes various conversion mode aliases to standard canonical enum strings."""
+    if not mode:
+        return ConversionMode.BLUR_PAD.value
+    try:
+        return validate_conversion_mode(mode)
+    except ValueError:
+        return ConversionMode.BLUR_PAD.value
 
 
 class ClipGenerationRequest(BaseModel):

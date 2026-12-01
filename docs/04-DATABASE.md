@@ -254,7 +254,22 @@ CREATE TABLE clips (
     subtitle_outline_width INTEGER NOT NULL DEFAULT 3,  -- Stroke thickness in pixels
     subtitle_vertical_position VARCHAR(16) NOT NULL DEFAULT 'BOTTOM', -- 'BOTTOM', 'MIDDLE', 'TOP'
     custom_subtitle_text TEXT,                          -- Optional overridden transcript text
-    status VARCHAR(32) NOT NULL DEFAULT 'DRAFT',        -- 'DRAFT', 'READY', 'EXPORTING', 'EXPORTED'
+    status VARCHAR(32) NOT NULL DEFAULT 'DRAFT',        -- 'DRAFT', 'QUEUED', 'PROCESSING', 'COMPLETED', 'FAILED', 'CANCELLED'
+    output_path VARCHAR(512),                           -- Rendered 9:16 MP4 path in storage/clips/
+    output_filename VARCHAR(255),                       -- Safe clip filename
+    width INTEGER DEFAULT 1080,                         -- Rendered video width
+    height INTEGER DEFAULT 1920,                        -- Rendered video height
+    fps REAL DEFAULT 30.0,                              -- Rendered frame rate
+    video_codec VARCHAR(32) DEFAULT 'h264',             -- Probed video codec
+    audio_codec VARCHAR(32),                            -- Probed audio codec (nullable if silent source)
+    file_size_bytes BIGINT,                             -- Rendered MP4 size on disk
+    conversion_mode VARCHAR(32) NOT NULL DEFAULT 'BLUR_PAD', -- Canonical 'BLUR_PAD', 'CROP_CENTER', 'FIT_LETTERBOX'
+    rendered_start_ms INTEGER,                          -- Phase 19 (mig 22ca2040e8ea): start_ms baked into current MP4
+    rendered_end_ms INTEGER,                            -- Phase 19 (mig 22ca2040e8ea): end_ms baked into current MP4
+    rendered_conversion_mode VARCHAR(32),               -- Phase 19 (mig 22ca2040e8ea): mode baked into current MP4
+    encoding_backend VARCHAR(32),                       -- Actual encoder ('h264_nvenc' or 'libx264')
+    error_message TEXT,                                 -- Last render error message if failed
+    completed_at DATETIME,                              -- Timestamp of last completed 9:16 clip render
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
 

@@ -759,8 +759,29 @@ Test Files  13 passed (13)
 
 ---
 
-## 16. Current Status & Next Steps
+## 16. Phase 19 Verification — Clip Editor, Preview & Export
 
-- **Status:** **PHASE 16 (AI HIGHLIGHT DETECTION & CLIP INTELLIGENCE ENGINE) COMPLETED & VERIFIED.**
-- **Active Suites:** 167 backend pytest tests passing (100%), 124 frontend Vitest tests passing (100%), ESLint clean (0 errors, 0 warnings), TypeScript build clean, Vite production bundle clean.
-- **Next Phase:** Strict Stop Condition Enforced. Awaiting explicit user approval before beginning Phase 17 (Video Clip Slicing & Subtitle Burn Pipeline).
+### 16.1 Automated Test Suites (Verified After Final Code Edits)
+- **Backend (`.\.venv\Scripts\pytest.exe -v`):** **301 passed in 86.49s** (`exit 0`), covering API v1 endpoints, upload/FFprobe validation, audio extraction, Whisper transcription, highlight detection, clip generation/Alembic schema, ASS subtitle timing/escaping/presets/sync/burn-in/export cancellation, and Phase 19 (`backend/tests/test_clip_editor_phase19.py`, **3 tests**):
+  - `PATCH /api/v1/clips/{clip_id}` timing, title, framing validation, parent `Video` duration bounds, and active export conflict rejection.
+  - `POST /api/v1/clips/{clip_id}/render` in-place re-render reusing existing `Clip` ID, persisting `rendered_start_ms`/`rendered_end_ms`/`rendered_conversion_mode`, and clearing `media_needs_rerender`.
+  - Burn-in export stale-media `409 Conflict` guard when clip boundaries or conversion mode change after the last clip render.
+- **Frontend (`npx vitest run`):** **20 test files passed (20), 169 tests passed (169) in 25.37s**, including `frontend/src/test/clip-editor-phase19.test.tsx` (**8 tests**):
+  - Source-bound initialization, unified `Source Trim Window` + clip-relative subtitle timeline, HTML5 playback toggle and timeline seeking, 30-step bounded clip config undo/redo, `PATCH` persistence + in-place `POST /render`, explicit transcript subtitle generation, draggable source trim + subtitle editing across reload, and burn-in export progress/cancellation/download states.
+
+### 16.2 Code Quality & Production Build (Phase 19)
+- **ESLint (`npm run lint`):** Passed with 0 errors and 0 warnings.
+- **TypeScript + Vite Production Build (`npm run build`):** `tsc -b` passed with 0 errors; `vite v6.4.6` compiled **1687 modules** in **14.44s** (`dist/index.html` 0.91 kB, `dist/assets/index--NT_dGyH.css` 54.36 kB, `dist/assets/index-2FQ6VEI2.js` 630.75 kB).
+
+### 16.3 Real Browser & Real-Media E2E Verification
+Executed against live FastAPI + Vite dev servers in headless Microsoft Edge using persisted real media (`storage/uploads/5d950226-7275-4cfd-856d-4a13f870cf8e.mp4`, `696489` bytes, `sha256` verified identical before and after test):
+- Verified persisted real Studio route `/studio/d4377c85-a326-4659-8d0a-e245b7529c6b` renders real video, timeline, styling presets, and export controls.
+- Verified complete real editing lifecycle on a temporary clip (`4231ed3b-2a4f-45d8-b059-f04d696f65c5`): UI subtitle generation -> title/start/end/`CROP_CENTER` save via `PATCH` -> browser reload persistence + `media_needs_rerender` notice -> in-place 9:16 re-render (`5.08s`) -> subtitle re-sync & caption edit -> Live HTML5 playback (`1080x1920`, `readyState=4`, `currentTime=0.710788`) -> burn-in MP4 export (`db1253d6-49d5-4cfb-b455-68f3f893215e`, `5.04s` job wait, UI card `Render Time: 3.6s`, `encoder=libx264` CPU fallback verified because host FFmpeg `9.0.2` requires NVENC API `13.1` while local RTX 3050 driver exposes `13.0`) -> `Final Rendered Preview` playback (`0` DOM subtitle overlays, `currentTime=0.875592`) -> `/exports` queue display -> HTTP 200 download (`1302846` bytes) -> FFprobe verification (`1080x1920` `h264` + `aac`, `duration=12.000000s`) -> zero page errors and zero unexpected/5xx console errors -> clean temporary asset removal.
+
+---
+
+## 17. Current Status & Next Steps
+
+- **Status:** **PHASE 19 (CLIP EDITOR, PREVIEW & EXPORT) COMPLETED & VERIFIED.**
+- **Active Suites:** **301 backend pytest tests passing (100%)**, **169 frontend Vitest tests across 20 files passing (100%)**, ESLint clean (0 errors, 0 warnings), TypeScript + Vite production build clean (1687 modules), and real browser + FFprobe E2E verified.
+- **Next Phase:** Stop Condition Enforced — awaiting user review before beginning Phase 20.

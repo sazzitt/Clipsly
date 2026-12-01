@@ -17,6 +17,9 @@ import {
   Sparkles,
   CheckCircle2,
   Eye,
+  AlertTriangle,
+  Wand2,
+  RefreshCw,
 } from "lucide-react";
 import { PageContainer } from "../../components/layout/PageContainer";
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../../components/ui/card";
@@ -28,7 +31,8 @@ import { EntityStatusBadge } from "../../components/management";
 import { api, ClipslyApiError } from "../../services/api";
 import { useToast } from "../../hooks/useToast";
 import { Clip, ExportJob, ProcessingJob } from "../../types/api";
-import { GenerateClipModal } from "./components/GenerateClipModal";
+import { ClipConfigPanel } from "./components/ClipConfigPanel";
+import { useClipEditorConfig } from "./hooks/useClipEditorConfig";
 import {
   SubtitleLiveOverlay,
   SubtitleTimeline,
@@ -53,27 +57,62 @@ export const StudioPage: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [isPlaybackError, setIsPlaybackError] = useState<boolean>(false);
   const [playbackErrorMessage, setPlaybackErrorMessage] = useState<string | null>(null);
+  const [isVideoBuffering, setIsVideoBuffering] = useState<boolean>(false);
 
   // Active generation tracking
   const [activeJob, setActiveJob] = useState<ProcessingJob | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
-  const [showRegenerateModal, setShowRegenerateModal] = useState<boolean>(false);
+  const [isGeneratingSubtitles, setIsGeneratingSubtitles] = useState<boolean>(false);
 
-  // Phase 18.6 Subtitle burn-in & MP4 export tracking
+  // Subtitle burn-in & MP4 export tracking
   const [activeExport, setActiveExport] = useState<ExportJob | null>(null);
   const [isTriggeringExport, setIsTriggeringExport] = useState<boolean>(false);
   const [isCancellingExport, setIsCancellingExport] = useState<boolean>(false);
   const [exportError, setExportError] = useState<string | null>(null);
   const [previewBurnedExport, setPreviewBurnedExport] = useState<boolean>(false);
+  const [exportForceCpu, setExportForceCpu] = useState<boolean>(false);
 
   // Video element & container refs
   const videoRef = useRef<HTMLVideoElement>(null);
   const videoContainerRef = useRef<HTMLDivElement>(null);
+  const pendingSeekSecRef = useRef<number | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [isMuted, setIsMuted] = useState<boolean>(false);
   const [containerDimensions, setContainerDimensions] = useState<{ width: number; height: number }>({
     width: 340,
     height: 604,
+  });
+
+  const handleClipUpdated = useCallback((updated: Clip) => {
+    setClip(updated);
+  }, []);
+
+  const handleRenderQueued = useCallback(
+    (res: { job_id: string; video_id: string }) => {
+      setPreviewBurnedExport(false);
+      setIsPlaying(false);
+      setActiveJob({
+        id: res.job_id,
+        video_id: res.video_id,
+        job_type: "CLIP_GENERATION",
+        status: "QUEUED",
+        progress_percent: 0,
+        current_step: "Queued for 9:16 re-render",
+        created_at: new Date().toISOString(),
+      });
+      toast({
+        title: "Clip Render Queued",
+        description: "Re-rendering 9:16 clip with updated boundaries and framing.",
+      });
+    },
+    [toast]
+  );
+
+  // Clip configuration & boundaries editor hook (bounded 30-snapshot undo/redo)
+  const clipConfig = useClipEditorConfig({
+    clip,
+    onClipUpdated: handleClipUpdated,
+    onRenderQueued: handleRenderQueued,
   });
 
   // Interactive Subtitle Workstation hook
@@ -141,6 +180,17 @@ export const StudioPage: React.FC = () => {
     fetchClip();
   }, [fetchClip]);
 
+  // Warn user before leaving page with unsaved clip or subtitle edits
+  useEffect(() => {
+    if (!clipConfig.hasUnsavedChanges && !subtitles.hasUnsavedChanges) return;
+    const handleBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", handleBeforeUnload);
+    return () => window.removeEventListener("beforeunload", handleBeforeUnload);
+  }, [clipConfig.hasUnsavedChanges, subtitles.hasUnsavedChanges]);
+
   // Polling if clip is in active generation
   useEffect(() => {
     if (!clip || (clip.status !== "QUEUED" && clip.status !== "PROCESSING")) {
@@ -153,6 +203,8 @@ export const StudioPage: React.FC = () => {
         setClip(updated);
 
         if (updated.status === "COMPLETED") {
+          setIsPlaybackError(false);
+          setPlaybackErrorMessage(null);
           toast({
             title: "Clip Generated",
             description: "Vertical 9:16 clip is ready for interactive preview.",
@@ -179,6 +231,20 @@ export const StudioPage: React.FC = () => {
 
     return () => clearInterval(interval);
   }, [clip, toast, reloadTrack]);
+
+  // Reload HTML5 video stream cleanly after an in-place re-render completes
+  const [mediaRevision, setMediaRevision] = useState<number>(0);
+  const lastCompletedAtRef = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (clip?.status === "COMPLETED" && clip.completed_at) {
+      if (lastCompletedAtRef.current && lastCompletedAtRef.current !== clip.completed_at) {
+        setMediaRevision((r) => r + 1);
+        setIsPlaybackError(false);
+        videoRef.current?.load();
+      }
+      lastCompletedAtRef.current = clip.completed_at;
+    }
+  }, [clip?.status, clip?.completed_at]);
 
   // Poll active subtitle burn-in export job progress
   useEffect(() => {
@@ -284,11 +350,66 @@ export const StudioPage: React.FC = () => {
     }
   };
 
+  // Generate or re-sync subtitle track from source transcript
+  const handleGenerateOrResyncSubtitles = async (isResync = false) => {
+    if (!clipId || !clip) return;
+    setIsGeneratingSubtitles(true);
+    try {
+      await api.subtitles.generateTrack(clipId, {
+        preset_name: clip.subtitle_style_preset || "KARAOKE_AMBER",
+      });
+      await reloadTrack();
+      toast({
+        title: isResync ? "Subtitles Re-Synced" : "Subtitles Generated",
+        description: "Synchronized clip-relative caption track compiled and saved.",
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof ClipslyApiError
+          ? err.detail
+          : err instanceof Error
+          ? err.message
+          : "Failed to generate subtitles from transcript.";
+      toast({
+        title: "Subtitle Generation Failed",
+        description: msg,
+        variant: "destructive",
+      });
+    } finally {
+      setIsGeneratingSubtitles(false);
+    }
+  };
+
+  // Switch between Live Editor Preview and Final Rendered Preview while keeping playhead synced
+  const setPreviewMode = (useBurned: boolean) => {
+    if (useBurned === previewBurnedExport) return;
+    if (videoRef.current) {
+      pendingSeekSecRef.current = videoRef.current.currentTime;
+      if (!videoRef.current.paused) {
+        videoRef.current.pause();
+      }
+    }
+    setIsPlaying(false);
+    setIsPlaybackError(false);
+    setPlaybackErrorMessage(null);
+    setPreviewBurnedExport(useBurned);
+  };
+
   // Video playback time update handler
   const handleTimeUpdate = () => {
     if (videoRef.current) {
       const ms = Math.round(videoRef.current.currentTime * 1000);
       subtitles.setCurrentTimeMs(ms);
+    }
+  };
+
+  const handleLoadedMetadata = () => {
+    setIsVideoBuffering(false);
+    if (pendingSeekSecRef.current !== null && videoRef.current) {
+      const target = pendingSeekSecRef.current;
+      pendingSeekSecRef.current = null;
+      videoRef.current.currentTime = target;
+      subtitles.setCurrentTimeMs(Math.round(target * 1000));
     }
   };
 
@@ -302,7 +423,7 @@ export const StudioPage: React.FC = () => {
   };
 
   // Play / Pause toggle
-  const togglePlay = () => {
+  const togglePlay = useCallback(() => {
     if (!videoRef.current) return;
     if (videoRef.current.paused) {
       const playPromise = videoRef.current.play();
@@ -314,7 +435,7 @@ export const StudioPage: React.FC = () => {
       videoRef.current.pause();
       setIsPlaying(false);
     }
-  };
+  }, []);
 
   // Toggle mute
   const toggleMute = () => {
@@ -374,6 +495,30 @@ export const StudioPage: React.FC = () => {
     }
   };
 
+  // Save clip config with toast feedback
+  const handleSaveClipConfig = useCallback(async () => {
+    const saved = await clipConfig.saveConfig();
+    if (saved) {
+      toast({
+        title: "Clip Configuration Saved",
+        description: saved.media_needs_rerender
+          ? "Changes saved. Re-render the 9:16 video to apply boundary or framing edits."
+          : "Clip configuration saved to database.",
+      });
+    } else if (clipConfig.apiError || clipConfig.validationError) {
+      toast({
+        title: "Could Not Save Clip",
+        description: clipConfig.apiError || clipConfig.validationError || "Validation failed.",
+        variant: "destructive",
+      });
+    }
+  }, [clipConfig, toast]);
+
+  const handleRenderClip = useCallback(
+    (forceCpu?: boolean) => clipConfig.renderClip(Boolean(forceCpu)),
+    [clipConfig]
+  );
+
   // Trigger FFmpeg subtitle burn-in render for this clip
   const handleTriggerBurnInExport = async () => {
     if (!clipId) return;
@@ -381,7 +526,8 @@ export const StudioPage: React.FC = () => {
     setExportError(null);
     setPreviewBurnedExport(false);
     try {
-      const res = await api.exports.renderClip(clipId, {});
+      const reqPayload = exportForceCpu ? { force_cpu: true } : {};
+      const res = await api.exports.renderClip(clipId, reqPayload);
       setActiveExport(res.export);
       toast({
         title: "Burn-In Render Queued",
@@ -442,7 +588,7 @@ export const StudioPage: React.FC = () => {
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
-      if (tag === "input" || tag === "textarea") return;
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
 
       if (e.code === "Space") {
         e.preventDefault();
@@ -462,24 +608,44 @@ export const StudioPage: React.FC = () => {
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [subtitles]);
+  }, [subtitles, togglePlay]);
 
-  const streamUrl = clipId ? api.clips.getStreamUrl(clipId) : "";
+  const baseStreamUrl = clipId ? api.clips.getStreamUrl(clipId) : "";
+  const streamUrl =
+    baseStreamUrl && mediaRevision > 0 ? `${baseStreamUrl}?v=${mediaRevision}` : baseStreamUrl;
   const downloadUrl = clipId ? api.clips.getDownloadUrl(clipId) : "";
   const assUrl = clipId ? api.subtitles.getAssUrl(clipId) : "";
-  const burnedReady = Boolean(activeExport && activeExport.status === "COMPLETED");
-  const burnedStreamUrl =
-    burnedReady && activeExport && activeExport.file_exists !== false
-      ? api.exports.getStreamUrl(activeExport.id)
-      : "";
+  const burnedReady = Boolean(
+    activeExport && activeExport.status === "COMPLETED" && activeExport.file_exists !== false
+  );
+  const burnedStreamUrl = burnedReady && activeExport ? api.exports.getStreamUrl(activeExport.id) : "";
   const burnedDownloadUrl =
     burnedReady && activeExport ? api.exports.getDownloadUrl(activeExport.id) : "";
-  const activeVideoSrc = previewBurnedExport && burnedStreamUrl ? burnedStreamUrl : streamUrl;
+  const isShowingBurnedPreview = Boolean(previewBurnedExport && burnedStreamUrl);
+  const activeVideoSrc = isShowingBurnedPreview ? burnedStreamUrl : streamUrl;
+
+  const isClipBusy = Boolean(clip && (clip.status === "QUEUED" || clip.status === "PROCESSING"));
   const isExportActive = Boolean(
     activeExport && (activeExport.status === "QUEUED" || activeExport.status === "RENDERING")
   );
+  const anyUnsavedEdits = clipConfig.hasUnsavedChanges || subtitles.hasUnsavedChanges;
+
+  const exportCreatedMs = activeExport?.created_at ? Date.parse(activeExport.created_at) : NaN;
+  const clipCompletedMs = clip?.completed_at ? Date.parse(clip.completed_at) : NaN;
+  const trackUpdatedMs = subtitles.track?.updated_at ? Date.parse(subtitles.track.updated_at) : NaN;
+  const exportIsStale = Boolean(
+    burnedReady &&
+      (clipConfig.mediaNeedsRerender ||
+        anyUnsavedEdits ||
+        (!Number.isNaN(exportCreatedMs) &&
+          ((!Number.isNaN(clipCompletedMs) && clipCompletedMs > exportCreatedMs + 1000) ||
+            (!Number.isNaN(trackUpdatedMs) && trackUpdatedMs > exportCreatedMs + 1000))))
+  );
+
   const canRenderBurnedMp4 = Boolean(
     clip?.status === "COMPLETED" &&
+      !clipConfig.mediaNeedsRerender &&
+      !clipConfig.hasUnsavedChanges &&
       subtitles.track &&
       subtitles.track.is_enabled &&
       subtitles.track.compile_status === "COMPILED" &&
@@ -499,9 +665,19 @@ export const StudioPage: React.FC = () => {
   return (
     <PageContainer
       title={clip ? `Studio: ${clip.title}` : `Studio: ${clipId || "Draft"}`}
-      description="Vertical 9:16 interactive player, subtitle timeline workstation, presets, and MP4 downloads."
+      description="Unified clip framing editor, synchronized 9:16 preview, subtitle timeline, and verified MP4 export."
       action={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {anyUnsavedEdits && (
+            <Badge
+              variant="outline"
+              className="text-[11px] border-amber-500/60 text-amber-300 bg-amber-500/10"
+              data-testid="studio-unsaved-indicator"
+            >
+              Unsaved Edits
+            </Badge>
+          )}
+
           {clip && clip.status === "COMPLETED" && (
             <>
               <Button asChild variant="outline" size="sm" className="gap-1.5 h-8 text-xs">
@@ -510,13 +686,31 @@ export const StudioPage: React.FC = () => {
                   <span>Export ASS</span>
                 </a>
               </Button>
-              <Button asChild variant="default" size="sm" className="gap-1.5 h-8 text-xs">
+              <Button asChild variant="outline" size="sm" className="gap-1.5 h-8 text-xs">
                 <a href={downloadUrl} download={clip.output_filename || `${clip.title}.mp4`}>
                   <Download className="h-3.5 w-3.5" />
                   <span>Download MP4</span>
                 </a>
               </Button>
             </>
+          )}
+
+          {burnedDownloadUrl && activeExport && (
+            <Button asChild variant="default" size="sm" className="gap-1.5 h-8 text-xs">
+              <a href={burnedDownloadUrl} download={activeExport.output_filename}>
+                <Download className="h-3.5 w-3.5" />
+                <span>Subtitled MP4</span>
+              </a>
+            </Button>
+          )}
+
+          {clip && (
+            <Button asChild variant="ghost" size="sm" className="gap-1.5 h-8 text-xs">
+              <Link to={`/video/${clip.video_id}`}>
+                <Film className="h-3.5 w-3.5" />
+                <span>Source Video</span>
+              </Link>
+            </Button>
           )}
 
           <Button asChild variant="outline" size="sm" className="gap-2 h-8 text-xs">
@@ -555,10 +749,94 @@ export const StudioPage: React.FC = () => {
         </Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-          {/* Left Column: 9:16 Vertical Preview Player + Subtitle Timeline */}
+          {/* Left Column: 9:16 Vertical Preview Player + Unified Clip/Subtitle Timeline */}
           <div className="lg:col-span-7 space-y-4 flex flex-col items-center">
             {/* Player Card */}
-            <Card className="w-full p-4 md:p-6 bg-black/60 border-border/80 flex flex-col items-center justify-center min-h-[500px]">
+            <Card className="w-full p-4 md:p-6 bg-black/60 border-border/80 flex flex-col items-center justify-center min-h-[500px] space-y-3">
+              {/* Preview Source Switcher & Honest Live vs Rendered Mode Indicator */}
+              {clip.status === "COMPLETED" && (
+                <div
+                  className="w-full flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-zinc-800/80"
+                  data-testid="preview-mode-bar"
+                >
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant="outline"
+                      className={`text-[10px] font-mono ${
+                        isShowingBurnedPreview
+                          ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-300"
+                          : "border-violet-500/60 bg-violet-500/15 text-violet-300"
+                      }`}
+                      data-testid="preview-mode-badge"
+                    >
+                      {isShowingBurnedPreview
+                        ? `FINAL RENDERED MP4 (${activeExport?.encoder || "MP4"})`
+                        : "LIVE EDITOR PREVIEW • DOM Overlay"}
+                    </Badge>
+                  </div>
+
+                  <div className="flex items-center rounded-lg border border-zinc-800 bg-zinc-950/90 p-0.5 text-[11px]">
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode(false)}
+                      data-testid="preview-live-btn"
+                      className={`px-2.5 py-1 rounded-md transition-colors ${
+                        !isShowingBurnedPreview
+                          ? "bg-primary text-primary-foreground font-medium"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Live Preview
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!burnedStreamUrl}
+                      onClick={() => setPreviewMode(true)}
+                      data-testid="preview-burned-btn"
+                      title={
+                        burnedStreamUrl
+                          ? "Inspect final burned-in MP4 output (live DOM overlay disabled)"
+                          : "Render a burned-in MP4 export first to inspect final output"
+                      }
+                      className={`px-2.5 py-1 rounded-md transition-colors ${
+                        isShowingBurnedPreview
+                          ? "bg-emerald-600 text-white font-medium"
+                          : !burnedStreamUrl
+                          ? "text-zinc-600 cursor-not-allowed"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                    >
+                      Final Rendered Preview
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Staleness Alerts on Preview Canvas */}
+              {clip.status === "COMPLETED" && clipConfig.mediaNeedsRerender && (
+                <div
+                  className="w-full px-3 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[11px] flex items-center gap-2"
+                  data-testid="preview-rerender-warning"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    Saved or draft trim/framing differs from the streamed 9:16 MP4. Re-render clip to update video.
+                  </span>
+                </div>
+              )}
+
+              {isShowingBurnedPreview && exportIsStale && (
+                <div
+                  className="w-full px-3 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-300 text-[11px] flex items-center gap-2"
+                  data-testid="burned-preview-stale-warning"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                  <span>
+                    This burned MP4 predates newer clip or subtitle edits. Re-render the subtitled export to include latest changes.
+                  </span>
+                </div>
+              )}
+
               {clip.status === "COMPLETED" ? (
                 <div className="w-full flex flex-col items-center justify-center space-y-3">
                   {/* 9:16 Vertical Aspect Canvas Container with DOM Subtitle Overlay */}
@@ -572,6 +850,11 @@ export const StudioPage: React.FC = () => {
                       key={activeVideoSrc}
                       playsInline
                       preload="metadata"
+                      onLoadStart={() => setIsVideoBuffering(true)}
+                      onWaiting={() => setIsVideoBuffering(true)}
+                      onLoadedMetadata={handleLoadedMetadata}
+                      onLoadedData={() => setIsVideoBuffering(false)}
+                      onCanPlay={() => setIsVideoBuffering(false)}
                       onTimeUpdate={handleTimeUpdate}
                       onSeeking={handleTimeUpdate}
                       onSeeked={handleTimeUpdate}
@@ -582,8 +865,13 @@ export const StudioPage: React.FC = () => {
                       data-testid="clip-video-player"
                       onError={(e) => {
                         console.error("Clip video playback error:", e);
+                        setIsVideoBuffering(false);
                         setIsPlaybackError(true);
-                        setPlaybackErrorMessage("Failed to decode vertical video stream.");
+                        setPlaybackErrorMessage(
+                          isShowingBurnedPreview
+                            ? "Failed to decode burned-in export MP4 stream."
+                            : "Failed to decode vertical video stream."
+                        );
                       }}
                     >
                       <source src={activeVideoSrc} type="video/mp4" />
@@ -591,7 +879,7 @@ export const StudioPage: React.FC = () => {
                     </video>
 
                     {/* Live Synchronized Subtitle Overlay (hidden when inspecting burned-in MP4) */}
-                    {!(previewBurnedExport && burnedStreamUrl) && (
+                    {!isShowingBurnedPreview && (
                       <SubtitleLiveOverlay
                         events={subtitles.events}
                         currentTimeMs={subtitles.currentTimeMs}
@@ -599,6 +887,13 @@ export const StudioPage: React.FC = () => {
                         containerWidth={containerDimensions.width}
                         containerHeight={containerDimensions.height}
                       />
+                    )}
+
+                    {isVideoBuffering && !isPlaybackError && (
+                      <div className="absolute top-3 right-3 px-2 py-1 rounded bg-black/75 border border-zinc-700 text-[10px] font-mono text-zinc-300 flex items-center gap-1.5 z-20">
+                        <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                        <span>Buffering...</span>
+                      </div>
                     )}
 
                     {isPlaybackError && (
@@ -613,7 +908,7 @@ export const StudioPage: React.FC = () => {
                   </div>
 
                   {/* Playback Controls & Video Details */}
-                  <div className="flex items-center justify-between w-full max-w-[340px] px-1 text-xs text-muted-foreground">
+                  <div className="flex flex-wrap items-center justify-between w-full max-w-[420px] gap-3 px-1 text-xs text-muted-foreground">
                     <div className="flex items-center gap-2">
                       <Button
                         variant="ghost"
@@ -631,11 +926,13 @@ export const StudioPage: React.FC = () => {
                         onClick={toggleMute}
                         className="h-7 w-7 text-zinc-300 hover:text-white"
                         title={isMuted ? "Unmute" : "Mute"}
+                        data-testid="player-mute-btn"
                       >
                         {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
                       </Button>
-                      <span className="font-mono text-[11px] text-zinc-400">
-                        {(subtitles.currentTimeMs / 1000).toFixed(1)}s
+                      <span className="font-mono text-[11px] text-zinc-300" data-testid="player-time-readout">
+                        {(subtitles.currentTimeMs / 1000).toFixed(1)}s /{" "}
+                        {((clip.duration_ms || 0) / 1000).toFixed(1)}s
                       </span>
                     </div>
 
@@ -698,13 +995,14 @@ export const StudioPage: React.FC = () => {
                     {clip.error_message || "The FFmpeg subprocess encountered an error while encoding."}
                   </p>
                   <Button
-                    onClick={() => setShowRegenerateModal(true)}
+                    onClick={() => clipConfig.renderClip()}
+                    disabled={clipConfig.isRendering || Boolean(clipConfig.validationError)}
                     variant="outline"
                     size="sm"
                     className="gap-1.5 text-xs mt-2"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Try Again</span>
+                    <span>Retry 9:16 Render</span>
                   </Button>
                 </div>
               ) : clip.status === "CANCELLED" ? (
@@ -716,13 +1014,14 @@ export const StudioPage: React.FC = () => {
                     This clip generation job was stopped by the user.
                   </p>
                   <Button
-                    onClick={() => setShowRegenerateModal(true)}
+                    onClick={() => clipConfig.renderClip()}
+                    disabled={clipConfig.isRendering || Boolean(clipConfig.validationError)}
                     variant="outline"
                     size="sm"
                     className="gap-1.5 text-xs mt-2"
                   >
                     <Scissors className="h-3.5 w-3.5" />
-                    <span>Re-Generate Clip</span>
+                    <span>Re-Render 9:16 Clip</span>
                   </Button>
                 </div>
               ) : (
@@ -731,12 +1030,14 @@ export const StudioPage: React.FC = () => {
                   <Scissors className="h-8 w-8 text-primary mx-auto" />
                   <h3 className="text-sm font-semibold text-foreground">Unrendered Draft Clip</h3>
                   <p className="text-xs text-muted-foreground">
-                    This clip configuration has not been rendered into a physical 9:16 video yet.
+                    Configure boundaries and framing on the right, then render this clip to a 9:16 MP4.
                   </p>
                   <Button
-                    onClick={() => setShowRegenerateModal(true)}
+                    onClick={() => clipConfig.renderClip()}
+                    disabled={clipConfig.isRendering || Boolean(clipConfig.validationError)}
                     size="sm"
                     className="gap-1.5 text-xs mt-2 bg-primary text-primary-foreground"
+                    data-testid="draft-render-clip-btn"
                   >
                     <Scissors className="h-3.5 w-3.5" />
                     <span>Render 9:16 Video</span>
@@ -745,24 +1046,109 @@ export const StudioPage: React.FC = () => {
               )}
             </Card>
 
-            {/* Interactive Subtitle Timeline Component */}
-            {clip.status === "COMPLETED" && (
-              <SubtitleTimeline
-                clipDurationMs={clip.duration_ms}
-                currentTimeMs={subtitles.currentTimeMs}
-                events={subtitles.events}
-                selectedEventId={subtitles.selectedEventId}
-                onSelectEvent={handleSelectEvent}
-                onSeek={handleSeek}
-                onUpdateEventTiming={subtitles.updateEventTiming}
-                onCommitTimingChange={subtitles.commitHistorySnapshot}
-                onSplitAtPlayhead={handleSplitAtPlayhead}
-              />
-            )}
+            {/* Unified Interactive Clip Boundary & Subtitle Timeline Component */}
+            <SubtitleTimeline
+              clipDurationMs={clip.duration_ms}
+              currentTimeMs={subtitles.currentTimeMs}
+              events={subtitles.events}
+              selectedEventId={subtitles.selectedEventId}
+              onSelectEvent={handleSelectEvent}
+              onSeek={handleSeek}
+              onUpdateEventTiming={subtitles.updateEventTiming}
+              onCommitTimingChange={subtitles.commitHistorySnapshot}
+              onSplitAtPlayhead={handleSplitAtPlayhead}
+              sourceDurationMs={clipConfig.sourceDurationMs}
+              clipStartMs={clipConfig.draft.startMs}
+              clipEndMs={clipConfig.draft.endMs}
+              clipTitle={clipConfig.draft.title}
+              onChangeClipBounds={isClipBusy ? undefined : clipConfig.updateBounds}
+              onCommitClipBounds={clipConfig.commitHistorySnapshot}
+            />
           </div>
 
-          {/* Right Column: Workstation Controls (Editor, Styling, Specifications) */}
+          {/* Right Column: Clip Configuration, Subtitles, Styling, Export, Specifications */}
           <div className="lg:col-span-5 space-y-4">
+            {/* Phase 19: Clip Configuration & Framing Panel */}
+            <ClipConfigPanel
+              clip={clip}
+              draft={clipConfig.draft}
+              draftDurationMs={clipConfig.draftDurationMs}
+              sourceDurationMs={clipConfig.sourceDurationMs}
+              validationError={clipConfig.validationError}
+              apiError={clipConfig.apiError}
+              hasUnsavedChanges={clipConfig.hasUnsavedChanges}
+              mediaNeedsRerender={clipConfig.mediaNeedsRerender}
+              canUndo={clipConfig.canUndo}
+              canRedo={clipConfig.canRedo}
+              isSaving={clipConfig.isSaving}
+              isRendering={clipConfig.isRendering}
+              isClipBusy={isClipBusy}
+              hasActiveExport={isExportActive}
+              onUpdateTitle={clipConfig.updateTitle}
+              onUpdateBounds={clipConfig.updateBounds}
+              onUpdateFramingMode={clipConfig.updateFramingMode}
+              onUndo={clipConfig.undo}
+              onRedo={clipConfig.redo}
+              onDiscard={clipConfig.discardChanges}
+              onSave={handleSaveClipConfig}
+              onRender={handleRenderClip}
+            />
+
+            {/* Empty Track Prompt / Re-Sync Action */}
+            {clip.status === "COMPLETED" && !subtitles.track && !subtitles.isLoading && (
+              <Card className="border-dashed" data-testid="generate-subtitles-card">
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm flex items-center gap-2">
+                    <Wand2 className="h-4 w-4 text-primary" />
+                    <span>No Subtitle Track Yet</span>
+                  </CardTitle>
+                  <CardDescription>
+                    Generate clip-relative word-level captions from the source transcript.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleGenerateOrResyncSubtitles(false)}
+                    disabled={isGeneratingSubtitles}
+                    className="w-full gap-1.5 text-xs"
+                    data-testid="generate-subtitles-btn"
+                  >
+                    {isGeneratingSubtitles ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Wand2 className="h-3.5 w-3.5" />
+                    )}
+                    <span>
+                      {isGeneratingSubtitles ? "Generating Captions..." : "Generate Subtitles from Transcript"}
+                    </span>
+                  </Button>
+                </CardContent>
+              </Card>
+            )}
+
+            {clip.status === "COMPLETED" && subtitles.track && (
+              <div className="flex items-center justify-end">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleGenerateOrResyncSubtitles(true)}
+                  disabled={isGeneratingSubtitles || isClipBusy}
+                  className="h-7 px-2.5 text-[11px] gap-1.5 text-zinc-400 hover:text-foreground"
+                  data-testid="resync-subtitles-btn"
+                >
+                  {isGeneratingSubtitles ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <RefreshCw className="h-3 w-3" />
+                  )}
+                  <span>Re-Sync Subtitles from Transcript</span>
+                </Button>
+              </div>
+            )}
+
             {/* Subtitle Event Editor */}
             {clip.status === "COMPLETED" && (
               <SubtitleEventEditor
@@ -795,7 +1181,7 @@ export const StudioPage: React.FC = () => {
               onStyleUpdated={() => subtitles.refreshStyle()}
             />
 
-            {/* Phase 18.6: Final Subtitle Burn-In & Rendered MP4 Export Card */}
+            {/* Phase 18.6 / 19: Final Subtitle Burn-In & Rendered MP4 Export Card */}
             {clip.status === "COMPLETED" && (
               <Card data-testid="subtitle-burn-in-card">
                 <CardHeader className="pb-3">
@@ -807,11 +1193,19 @@ export const StudioPage: React.FC = () => {
                     {activeExport && <EntityStatusBadge status={activeExport.status} />}
                   </div>
                   <CardDescription>
-                    Render a permanent 9:16 MP4 with compiled ASS subtitles via FFmpeg/libass.
+                    Render final 9:16 MP4 (H.264 / AAC / 1080×1920) with permanent libass captions.
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-3 text-xs">
-                  {!subtitles.track ? (
+                  {clipConfig.hasUnsavedChanges ? (
+                    <p className="text-amber-400" data-testid="unsaved-clip-burn-warning">
+                      Save or discard clip configuration changes before exporting.
+                    </p>
+                  ) : clipConfig.mediaNeedsRerender ? (
+                    <p className="text-amber-400" data-testid="rerender-required-burn-warning">
+                      Clip trim or framing was updated. Re-render the 9:16 clip video before burning subtitles.
+                    </p>
+                  ) : !subtitles.track ? (
                     <p className="text-muted-foreground">
                       Generate or load a subtitle track before burning into MP4.
                     </p>
@@ -871,12 +1265,24 @@ export const StudioPage: React.FC = () => {
 
                   {activeExport && activeExport.status === "COMPLETED" && (
                     <div
-                      className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/30 space-y-2"
+                      className={`p-3 rounded-lg border space-y-2 ${
+                        exportIsStale
+                          ? "bg-amber-500/10 border-amber-500/30"
+                          : "bg-emerald-500/10 border-emerald-500/30"
+                      }`}
                       data-testid="burn-in-completed-panel"
                     >
-                      <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+                      <div
+                        className={`flex items-center gap-1.5 font-semibold ${
+                          exportIsStale ? "text-amber-300" : "text-emerald-400"
+                        }`}
+                      >
                         <CheckCircle2 className="h-4 w-4" />
-                        <span>Verified Subtitled MP4 Ready</span>
+                        <span>
+                          {exportIsStale
+                            ? "Previous Burned MP4 Available (Outdated)"
+                            : "Verified Subtitled MP4 Ready"}
+                        </span>
                       </div>
                       <div className="grid grid-cols-2 gap-1.5 font-mono text-[11px] text-muted-foreground">
                         <span>Encoder: <strong className="text-foreground">{activeExport.encoder}</strong></span>
@@ -905,7 +1311,7 @@ export const StudioPage: React.FC = () => {
                             type="button"
                             variant={previewBurnedExport ? "secondary" : "outline"}
                             size="sm"
-                            onClick={() => setPreviewBurnedExport((prev) => !prev)}
+                            onClick={() => setPreviewMode(!previewBurnedExport)}
                             className="gap-1.5 text-xs"
                             data-testid="toggle-burned-preview-btn"
                           >
@@ -922,6 +1328,17 @@ export const StudioPage: React.FC = () => {
                       Last burn-in render was cancelled.
                     </p>
                   )}
+
+                  <label className="flex items-center gap-2 text-[11px] text-zinc-400 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={exportForceCpu}
+                      disabled={isExportActive || isTriggeringExport}
+                      onChange={(e) => setExportForceCpu(e.target.checked)}
+                      className="rounded border-zinc-700 bg-zinc-900 accent-violet-500"
+                    />
+                    <span>Force CPU libx264 encoder for export</span>
+                  </label>
 
                   <Button
                     type="button"
@@ -1041,10 +1458,10 @@ export const StudioPage: React.FC = () => {
 
                 {clip.status === "COMPLETED" && (
                   <div className="pt-2">
-                    <Button asChild size="sm" className="w-full gap-2 text-xs">
+                    <Button asChild size="sm" variant="secondary" className="w-full gap-2 text-xs">
                       <a href={downloadUrl} download={clip.output_filename || `${clip.title}.mp4`}>
                         <Download className="h-3.5 w-3.5" />
-                        <span>Download MP4 Video</span>
+                        <span>Download Raw 9:16 MP4</span>
                       </a>
                     </Button>
                   </div>
@@ -1053,21 +1470,6 @@ export const StudioPage: React.FC = () => {
             </Card>
           </div>
         </div>
-      )}
-
-      {/* Re-Generate / Edit Modal */}
-      {clip && (
-        <GenerateClipModal
-          isOpen={showRegenerateModal}
-          onClose={() => setShowRegenerateModal(false)}
-          videoId={clip.video_id}
-          highlightId={clip.highlight_id}
-          initialTitle={clip.title}
-          initialStartMs={clip.start_ms}
-          initialEndMs={clip.end_ms}
-          videoTitle={clip.video_filename || undefined}
-          onClipGenerated={() => fetchClip()}
-        />
       )}
     </PageContainer>
   );

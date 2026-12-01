@@ -25,6 +25,12 @@ export interface SubtitleTimelineProps {
   ) => void;
   onCommitTimingChange?: () => void;
   onSplitAtPlayhead?: (eventId: string, splitMs: number) => void;
+  sourceDurationMs?: number | null;
+  clipStartMs?: number;
+  clipEndMs?: number;
+  clipTitle?: string;
+  onChangeClipBounds?: (startMs: number, endMs: number, commitHistory?: boolean) => void;
+  onCommitClipBounds?: () => void;
 }
 
 function formatTimecode(ms: number): string {
@@ -45,13 +51,27 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
   onUpdateEventTiming,
   onCommitTimingChange,
   onSplitAtPlayhead,
+  sourceDurationMs,
+  clipStartMs,
+  clipEndMs,
+  clipTitle,
+  onChangeClipBounds,
+  onCommitClipBounds,
 }) => {
   const [zoomPercent, setZoomPercent] = useState<number>(100);
   const trackRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const sourceTrimRef = useRef<HTMLDivElement>(null);
 
   const draggingRef = useRef<{
-    type: "move" | "resize-left" | "resize-right" | "scrub";
+    type:
+      | "move"
+      | "resize-left"
+      | "resize-right"
+      | "scrub"
+      | "clip-move"
+      | "clip-resize-start"
+      | "clip-resize-end";
     eventId?: string;
     initialMouseX: number;
     initialStartMs: number;
@@ -122,10 +142,35 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
     };
   };
 
+  const handleClipTrimMouseDown = (
+    e: React.MouseEvent,
+    type: "clip-move" | "clip-resize-start" | "clip-resize-end"
+  ) => {
+    if (
+      !onChangeClipBounds ||
+      !sourceDurationMs ||
+      sourceDurationMs <= 0 ||
+      clipStartMs === undefined ||
+      clipEndMs === undefined
+    ) {
+      return;
+    }
+    e.stopPropagation();
+    draggingRef.current = {
+      type,
+      initialMouseX: e.clientX,
+      initialStartMs: clipStartMs,
+      initialEndMs: clipEndMs,
+      minBoundMs: 0,
+      maxBoundMs: sourceDurationMs,
+      didModifyTiming: false,
+    };
+  };
+
   // Global mousemove and mouseup listeners for smooth drag & scrub interactions
   useEffect(() => {
     const handleMouseMove = (e: MouseEvent) => {
-      if (!draggingRef.current || !trackRef.current) return;
+      if (!draggingRef.current) return;
       const {
         type,
         eventId,
@@ -136,6 +181,56 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
         maxBoundMs,
       } = draggingRef.current;
 
+      const isClipDrag =
+        type === "clip-move" ||
+        type === "clip-resize-start" ||
+        type === "clip-resize-end";
+
+      if (isClipDrag) {
+        if (!sourceTrimRef.current || !onChangeClipBounds || !sourceDurationMs || sourceDurationMs <= 0) {
+          return;
+        }
+        const trimWidth = sourceTrimRef.current.getBoundingClientRect().width;
+        if (trimWidth <= 0) return;
+
+        const deltaMs = Math.round(((e.clientX - initialMouseX) / trimWidth) * sourceDurationMs);
+        const minClipDuration = 5000;
+
+        if (type === "clip-move") {
+          const span = initialEndMs - initialStartMs;
+          let newStart = initialStartMs + deltaMs;
+          let newEnd = newStart + span;
+          if (newStart < minBoundMs) {
+            newStart = minBoundMs;
+            newEnd = newStart + span;
+          }
+          if (newEnd > maxBoundMs) {
+            newEnd = maxBoundMs;
+            newStart = Math.max(minBoundMs, newEnd - span);
+          }
+          if (newStart !== initialStartMs || newEnd !== initialEndMs) {
+            draggingRef.current.didModifyTiming = true;
+          }
+          onChangeClipBounds(newStart, newEnd, false);
+        } else if (type === "clip-resize-start") {
+          const maxAllowedStart = Math.max(minBoundMs, initialEndMs - minClipDuration);
+          const newStart = Math.max(minBoundMs, Math.min(maxAllowedStart, initialStartMs + deltaMs));
+          if (newStart !== initialStartMs) {
+            draggingRef.current.didModifyTiming = true;
+          }
+          onChangeClipBounds(newStart, initialEndMs, false);
+        } else if (type === "clip-resize-end") {
+          const minAllowedEnd = Math.min(maxBoundMs, initialStartMs + minClipDuration);
+          const newEnd = Math.min(maxBoundMs, Math.max(minAllowedEnd, initialEndMs + deltaMs));
+          if (newEnd !== initialEndMs) {
+            draggingRef.current.didModifyTiming = true;
+          }
+          onChangeClipBounds(initialStartMs, newEnd, false);
+        }
+        return;
+      }
+
+      if (!trackRef.current) return;
       const trackWidth = trackRef.current.getBoundingClientRect().width;
       if (trackWidth <= 0) return;
 
@@ -183,7 +278,14 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
     const handleMouseUp = () => {
       const drag = draggingRef.current;
       draggingRef.current = null;
-      if (drag && drag.didModifyTiming && onCommitTimingChange) {
+      if (!drag || !drag.didModifyTiming) return;
+      if (
+        drag.type === "clip-move" ||
+        drag.type === "clip-resize-start" ||
+        drag.type === "clip-resize-end"
+      ) {
+        onCommitClipBounds?.();
+      } else if (onCommitTimingChange) {
         onCommitTimingChange();
       }
     };
@@ -196,10 +298,13 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
     };
   }, [
     clipDurationMs,
+    sourceDurationMs,
     getMsFromClientX,
     onSeek,
     onUpdateEventTiming,
     onCommitTimingChange,
+    onChangeClipBounds,
+    onCommitClipBounds,
   ]);
 
   const selectedEvent = events.find((e) => e.id === selectedEventId);
@@ -294,6 +399,68 @@ export const SubtitleTimeline: React.FC<SubtitleTimelineProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Source Video Clip Trim Track (Unified Editor Boundary Bar) */}
+      {sourceDurationMs &&
+        sourceDurationMs > 0 &&
+        clipStartMs !== undefined &&
+        clipEndMs !== undefined && (
+          <div className="space-y-1 px-1" data-testid="clip-source-trim-section">
+            <div className="flex items-center justify-between text-[10px] font-mono text-zinc-400">
+              <span>
+                Source Trim Window:{" "}
+                <strong className="text-violet-300">
+                  {formatTimecode(clipStartMs)} – {formatTimecode(clipEndMs)}
+                </strong>
+              </span>
+              <span>
+                Clip {(Math.max(0, clipEndMs - clipStartMs) / 1000).toFixed(2)}s / Source{" "}
+                {(sourceDurationMs / 1000).toFixed(2)}s
+              </span>
+            </div>
+            <div
+              ref={sourceTrimRef}
+              className="relative h-7 rounded-md bg-zinc-900/90 border border-zinc-800 overflow-hidden"
+              data-testid="clip-source-trim-track"
+            >
+              {(() => {
+                const startPct = Math.max(0, Math.min(100, (clipStartMs / sourceDurationMs) * 100));
+                const endPct = Math.max(startPct, Math.min(100, (clipEndMs / sourceDurationMs) * 100));
+                const spanPct = Math.max(1, endPct - startPct);
+                return (
+                  <div
+                    onMouseDown={(e) => handleClipTrimMouseDown(e, "clip-move")}
+                    className={`absolute top-0.5 bottom-0.5 rounded border border-violet-500/80 bg-violet-500/20 flex items-center justify-center px-2 ${
+                      onChangeClipBounds ? "cursor-grab active:cursor-grabbing" : ""
+                    }`}
+                    style={{ left: `${startPct}%`, width: `${spanPct}%` }}
+                    data-testid="clip-source-trim-window"
+                  >
+                    {onChangeClipBounds && (
+                      <div
+                        onMouseDown={(e) => handleClipTrimMouseDown(e, "clip-resize-start")}
+                        className="absolute left-0 top-0 bottom-0 w-2.5 cursor-ew-resize bg-violet-500/70 hover:bg-violet-400 rounded-l flex items-center justify-center"
+                        title="Drag to trim clip start"
+                        data-testid="clip-trim-handle-start"
+                      />
+                    )}
+                    <span className="text-[10px] font-medium text-violet-200 truncate pointer-events-none px-1.5">
+                      {clipTitle || "Selected Clip"}
+                    </span>
+                    {onChangeClipBounds && (
+                      <div
+                        onMouseDown={(e) => handleClipTrimMouseDown(e, "clip-resize-end")}
+                        className="absolute right-0 top-0 bottom-0 w-2.5 cursor-ew-resize bg-violet-500/70 hover:bg-violet-400 rounded-r flex items-center justify-center"
+                        title="Drag to trim clip end"
+                        data-testid="clip-trim-handle-end"
+                      />
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+          </div>
+        )}
 
       {/* Scrollable Timeline Area */}
       <div

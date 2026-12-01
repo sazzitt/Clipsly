@@ -19,12 +19,14 @@ from backend.app.core.exceptions import (
     ValidationError,
 )
 from backend.app.models.clip import Clip
+from backend.app.models.export_job import ExportJob
 from backend.app.models.processing_job import ProcessingJob
 from backend.app.models.video import Video
 from backend.app.schemas.common import PaginatedResponse
 from backend.app.services.clip_generation import (
     execute_clip_generation,
     normalize_conversion_mode,
+    validate_conversion_mode,
 )
 from backend.app.services.queue import job_queue
 from backend.app.services.subtitles import (
@@ -92,6 +94,18 @@ class GenerateClipRequest(BaseModel):
     force_cpu: bool = Field(False, description="Force CPU libx264 encoding")
 
 
+class RenderClipRequest(BaseModel):
+    title: Optional[str] = Field(None, min_length=1, max_length=255)
+    start_ms: Optional[int] = Field(None, ge=0)
+    end_ms: Optional[int] = Field(None)
+    aspect_ratio_mode: Optional[str] = Field(None)
+    conversion_mode: Optional[str] = Field(None)
+    target_width: Optional[int] = Field(None, ge=360, le=3840)
+    target_height: Optional[int] = Field(None, ge=640, le=3840)
+    target_fps: Optional[float] = Field(None, ge=15.0, le=60.0)
+    force_cpu: bool = Field(False, description="Force CPU libx264 encoding")
+
+
 class UpdateClipRequest(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255)
     start_ms: Optional[int] = Field(None, ge=0)
@@ -129,18 +143,138 @@ class SubtitleStyleConfigResponse(BaseModel):
     is_font_fallback: bool
 
 
-def _serialize_clip(clip: Clip, video_filename: Optional[str] = None) -> Dict[str, Any]:
+def _validate_clip_timing_against_video(
+    start_ms: int,
+    end_ms: int,
+    video: Optional[Video] = None,
+) -> int:
+    """Validates clip start/end timestamps against minimum duration and source video duration."""
+    if start_ms < 0:
+        raise ValidationError("Clip start_ms cannot be negative.")
+    if end_ms <= start_ms:
+        raise ValidationError("Clip end_ms must be greater than start_ms.")
+
+    duration_ms = end_ms - start_ms
+    if duration_ms < 5000:
+        raise ValidationError("Clip duration must be at least 5000 milliseconds (5.0s).")
+
+    if video is not None and video.duration_seconds and video.duration_seconds > 0:
+        max_end_ms = int(round(video.duration_seconds * 1000))
+        if end_ms > max_end_ms:
+            raise ValidationError(
+                f"Clip end_ms ({end_ms}) exceeds source video duration ({max_end_ms} ms)."
+            )
+
+    return duration_ms
+
+
+def _parse_strict_conversion_mode(raw_mode: Optional[str]) -> Optional[str]:
+    """Validates and normalizes conversion_mode, rejecting unknown modes with ValidationError."""
+    if raw_mode is None:
+        return None
+    try:
+        return validate_conversion_mode(raw_mode)
+    except ValueError as exc:
+        raise ValidationError(str(exc))
+
+
+def _resolve_requested_conversion_mode(
+    conversion_mode: Optional[str],
+    aspect_ratio_mode: Optional[str],
+    prefer_aspect_when_unset: bool = False,
+) -> Optional[str]:
+    """Validates both framing fields if provided and returns canonical conversion mode."""
+    parsed_conv = _parse_strict_conversion_mode(conversion_mode)
+    parsed_aspect = _parse_strict_conversion_mode(aspect_ratio_mode)
+    if parsed_conv is not None and parsed_aspect is not None and parsed_conv != parsed_aspect:
+        if prefer_aspect_when_unset:
+            return parsed_aspect
+    return parsed_conv if parsed_conv is not None else parsed_aspect
+
+
+async def _ensure_no_active_export(clip_id: str, db: AsyncSession) -> None:
+    """Prevents mutating or overwriting clip media while a subtitle burn-in export is queued/rendering."""
+    res = await db.execute(
+        select(ExportJob.id).where(
+            ExportJob.clip_id == clip_id,
+            ExportJob.status.in_(["QUEUED", "RENDERING"]),
+        )
+    )
+    if res.scalar_one_or_none():
+        raise ConflictError(
+            f"Clip '{clip_id}' has an active burn-in export job. Cancel or wait for export completion first."
+        )
+
+
+def _snapshot_legacy_rendered_state(clip: Clip) -> None:
+    """Preserves baseline rendered config before mutating timing/framing on an already rendered clip."""
+    if clip.status == "COMPLETED" and clip.rendered_start_ms is None:
+        clip.rendered_start_ms = clip.start_ms
+        clip.rendered_end_ms = clip.end_ms
+        clip.rendered_conversion_mode = clip.conversion_mode or clip.aspect_ratio_mode
+
+
+def _serialize_clip(
+    clip: Clip,
+    video_filename: Optional[str] = None,
+    video: Optional[Video] = None,
+) -> Dict[str, Any]:
+    v_filename = video_filename if video_filename is not None else (video.filename if video else None)
+    video_duration_ms = (
+        int(round(video.duration_seconds * 1000))
+        if (video and video.duration_seconds and video.duration_seconds > 0)
+        else None
+    )
+    source_has_audio = (
+        bool(video.audio_codec and video.audio_codec.lower() not in ("none", "unknown", ""))
+        if video
+        else None
+    )
+    current_mode = clip.conversion_mode or clip.aspect_ratio_mode
+    rendered_start = (
+        clip.rendered_start_ms
+        if clip.rendered_start_ms is not None
+        else (clip.start_ms if clip.status == "COMPLETED" else None)
+    )
+    rendered_end = (
+        clip.rendered_end_ms
+        if clip.rendered_end_ms is not None
+        else (clip.end_ms if clip.status == "COMPLETED" else None)
+    )
+    rendered_mode = (
+        clip.rendered_conversion_mode
+        if clip.rendered_conversion_mode is not None
+        else (current_mode if clip.status == "COMPLETED" else None)
+    )
+    media_needs_rerender = bool(
+        clip.status == "COMPLETED"
+        and clip.rendered_start_ms is not None
+        and (
+            clip.rendered_start_ms != clip.start_ms
+            or clip.rendered_end_ms != clip.end_ms
+            or (clip.rendered_conversion_mode or current_mode) != current_mode
+        )
+    )
     return {
         "id": clip.id,
         "video_id": clip.video_id,
-        "video_filename": video_filename,
+        "video_filename": v_filename,
+        "video_duration_ms": video_duration_ms,
+        "source_width": video.width if video else None,
+        "source_height": video.height if video else None,
+        "source_fps": video.fps if video else None,
+        "source_has_audio": source_has_audio,
         "highlight_id": clip.highlight_id,
         "title": clip.title,
         "start_ms": clip.start_ms,
         "end_ms": clip.end_ms,
         "duration_ms": clip.duration_ms,
         "aspect_ratio_mode": clip.aspect_ratio_mode,
-        "conversion_mode": clip.conversion_mode or clip.aspect_ratio_mode,
+        "conversion_mode": current_mode,
+        "rendered_start_ms": rendered_start,
+        "rendered_end_ms": rendered_end,
+        "rendered_conversion_mode": rendered_mode,
+        "media_needs_rerender": media_needs_rerender,
         "status": clip.status,
         "output_path": clip.output_path,
         "output_filename": clip.output_filename,
@@ -168,6 +302,49 @@ def _serialize_clip(clip: Clip, video_filename: Optional[str] = None) -> Dict[st
     }
 
 
+async def _enqueue_clip_generation(
+    db: AsyncSession,
+    clip: Clip,
+    video: Video,
+    target_width: int = 1080,
+    target_height: int = 1920,
+    target_fps: float = 30.0,
+    force_cpu: bool = False,
+) -> ProcessingJob:
+    """Creates a sequential ProcessingJob and dispatches execute_clip_generation."""
+    job = ProcessingJob(
+        video_id=video.id,
+        job_type="CLIP_GENERATION",
+        status="QUEUED",
+        progress_percent=0.0,
+        current_step="Queued for clip generation",
+    )
+    db.add(job)
+    await db.commit()
+    await db.refresh(clip)
+    await db.refresh(job)
+
+    req_dict = {
+        "video_id": video.id,
+        "highlight_id": clip.highlight_id,
+        "title": clip.title,
+        "start_ms": clip.start_ms,
+        "end_ms": clip.end_ms,
+        "aspect_ratio_mode": clip.aspect_ratio_mode,
+        "conversion_mode": clip.conversion_mode or clip.aspect_ratio_mode,
+        "target_width": target_width,
+        "target_height": target_height,
+        "target_fps": target_fps,
+    }
+    await job_queue.submit_job(
+        job_id=job.id,
+        video_id=video.id,
+        handler=execute_clip_generation,
+        job_args=(job.id, clip.id, req_dict, force_cpu),
+    )
+    return job
+
+
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
@@ -179,12 +356,11 @@ async def create_clip(
     db: AsyncSession = Depends(get_database)
 ):
     """Creates a new clip record."""
-    if payload.end_ms <= payload.start_ms:
-        raise ValidationError("Clip end_ms must be greater than start_ms.")
+    clean_title = (payload.title or "").strip()
+    if not clean_title:
+        raise ValidationError("Clip title cannot be blank.")
 
-    duration_ms = payload.end_ms - payload.start_ms
-    if duration_ms < 5000:
-        raise ValidationError("Clip duration must be at least 5000 milliseconds (5.0s).")
+    _validate_clip_timing_against_video(payload.start_ms, payload.end_ms, video=None)
 
     # Verify video existence
     v_stmt = select(Video).where(Video.id == payload.video_id)
@@ -193,11 +369,13 @@ async def create_clip(
     if not video:
         raise NotFoundError(f"Source video '{payload.video_id}' was not found.")
 
-    mode = normalize_conversion_mode(payload.aspect_ratio_mode)
+    duration_ms = _validate_clip_timing_against_video(payload.start_ms, payload.end_ms, video=video)
+
+    mode = _parse_strict_conversion_mode(payload.aspect_ratio_mode) or "BLUR_PAD"
     clip = Clip(
         video_id=payload.video_id,
         highlight_id=payload.highlight_id,
-        title=payload.title,
+        title=clean_title,
         start_ms=payload.start_ms,
         end_ms=payload.end_ms,
         duration_ms=duration_ms,
@@ -219,7 +397,7 @@ async def create_clip(
     await db.commit()
     await db.refresh(clip)
 
-    return _serialize_clip(clip, video_filename=video.filename)
+    return _serialize_clip(clip, video=video)
 
 
 @router.post(
@@ -233,12 +411,11 @@ async def generate_clip(
     db: AsyncSession = Depends(get_database)
 ):
     """Initiates automatic 9:16 clip generation via the sequential JobQueueManager."""
-    if payload.end_ms <= payload.start_ms:
-        raise ValidationError("Clip end_ms must be greater than start_ms.")
+    clean_title = (payload.title or "Untitled Clip").strip()
+    if not clean_title:
+        raise ValidationError("Clip title cannot be blank.")
 
-    duration_ms = payload.end_ms - payload.start_ms
-    if duration_ms < 5000:
-        raise ValidationError("Clip duration must be at least 5000 milliseconds (5.0s).")
+    _validate_clip_timing_against_video(payload.start_ms, payload.end_ms, video=None)
 
     # Verify video existence
     v_stmt = select(Video).where(Video.id == payload.video_id)
@@ -247,6 +424,8 @@ async def generate_clip(
     if not video:
         raise NotFoundError(f"Source video '{payload.video_id}' was not found.")
 
+    duration_ms = _validate_clip_timing_against_video(payload.start_ms, payload.end_ms, video=video)
+
     # Check if a job is already queued or executing for this video
     if job_queue.is_video_active(payload.video_id):
         raise ConflictError(
@@ -254,12 +433,19 @@ async def generate_clip(
             details={"video_id": payload.video_id},
         )
 
-    mode = normalize_conversion_mode(payload.conversion_mode or payload.aspect_ratio_mode)
+    mode = (
+        _resolve_requested_conversion_mode(
+            payload.conversion_mode,
+            payload.aspect_ratio_mode,
+            prefer_aspect_when_unset="conversion_mode" not in payload.model_fields_set,
+        )
+        or normalize_conversion_mode(None)
+    )
 
     clip = Clip(
         video_id=payload.video_id,
         highlight_id=payload.highlight_id,
-        title=payload.title or "Untitled Clip",
+        title=clean_title,
         start_ms=payload.start_ms,
         end_ms=payload.end_ms,
         duration_ms=duration_ms,
@@ -270,24 +456,14 @@ async def generate_clip(
     db.add(clip)
     await db.flush()
 
-    job = ProcessingJob(
-        video_id=payload.video_id,
-        job_type="CLIP_GENERATION",
-        status="QUEUED",
-        progress_percent=0.0,
-        current_step="Queued for clip generation",
-    )
-    db.add(job)
-    await db.commit()
-    await db.refresh(clip)
-    await db.refresh(job)
-
-    # Submit to sequential background worker queue
-    await job_queue.submit_job(
-        job_id=job.id,
-        video_id=payload.video_id,
-        handler=execute_clip_generation,
-        job_args=(job.id, clip.id, payload.model_dump(), payload.force_cpu),
+    job = await _enqueue_clip_generation(
+        db=db,
+        clip=clip,
+        video=video,
+        target_width=payload.target_width,
+        target_height=payload.target_height,
+        target_fps=payload.target_fps,
+        force_cpu=payload.force_cpu,
     )
 
     return {
@@ -296,7 +472,87 @@ async def generate_clip(
         "video_id": payload.video_id,
         "status": "QUEUED",
         "message": "Clip generation job successfully enqueued.",
-        "clip": _serialize_clip(clip, video_filename=video.filename),
+        "clip": _serialize_clip(clip, video=video),
+    }
+
+
+@router.post(
+    "/{clip_id}/render",
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Re-Render Existing Clip 9:16 MP4",
+    description="Applies configuration updates in place and renders the vertical 9:16 MP4 for an existing clip without duplicating records.",
+)
+async def render_existing_clip(
+    clip_id: str,
+    payload: Optional[RenderClipRequest] = Body(default=None),
+    db: AsyncSession = Depends(get_database),
+):
+    """Applies optional boundary/framing updates and queues in-place 9:16 MP4 rendering."""
+    stmt = (
+        select(Clip, Video)
+        .outerjoin(Video, Clip.video_id == Video.id)
+        .where(Clip.id == clip_id)
+    )
+    row = (await db.execute(stmt)).first()
+    if not row:
+        raise NotFoundError(f"Clip with id '{clip_id}' was not found.")
+
+    clip, video = row
+    if not video:
+        raise NotFoundError(f"Source video '{clip.video_id}' for clip '{clip_id}' was not found.")
+
+    if clip.status in ("QUEUED", "PROCESSING") or job_queue.is_video_active(video.id):
+        raise ConflictError(
+            f"A processing job is already queued or executing for video '{video.id}'.",
+            details={"video_id": video.id, "clip_id": clip.id},
+        )
+
+    await _ensure_no_active_export(clip.id, db)
+
+    opts = payload or RenderClipRequest()
+    if opts.title is not None:
+        clean_title = opts.title.strip()
+        if not clean_title:
+            raise ValidationError("Clip title cannot be blank.")
+        clip.title = clean_title
+
+    new_start = opts.start_ms if opts.start_ms is not None else clip.start_ms
+    new_end = opts.end_ms if opts.end_ms is not None else clip.end_ms
+    duration_ms = _validate_clip_timing_against_video(new_start, new_end, video=video)
+
+    resolved_mode = _resolve_requested_conversion_mode(
+        opts.conversion_mode,
+        opts.aspect_ratio_mode,
+    )
+
+    _snapshot_legacy_rendered_state(clip)
+
+    clip.start_ms = new_start
+    clip.end_ms = new_end
+    clip.duration_ms = duration_ms
+    if resolved_mode is not None:
+        clip.aspect_ratio_mode = resolved_mode
+        clip.conversion_mode = resolved_mode
+    clip.status = "QUEUED"
+    clip.error_message = None
+
+    job = await _enqueue_clip_generation(
+        db=db,
+        clip=clip,
+        video=video,
+        target_width=opts.target_width or (clip.width or 1080),
+        target_height=opts.target_height or (clip.height or 1920),
+        target_fps=opts.target_fps or (clip.fps or 30.0),
+        force_cpu=opts.force_cpu,
+    )
+
+    return {
+        "job_id": job.id,
+        "clip_id": clip.id,
+        "video_id": video.id,
+        "status": "QUEUED",
+        "message": "Clip re-render job successfully enqueued.",
+        "clip": _serialize_clip(clip, video=video),
     }
 
 
@@ -363,7 +619,7 @@ async def list_clips(
     order_clause = sort_column.asc() if order.lower() == "asc" else sort_column.desc()
 
     stmt = (
-        select(Clip, Video.filename)
+        select(Clip, Video)
         .outerjoin(Video, Clip.video_id == Video.id)
         .where(*filters)
         .order_by(order_clause)
@@ -373,7 +629,7 @@ async def list_clips(
     result = await db.execute(stmt)
     rows = result.all()
 
-    items = [_serialize_clip(clip, video_filename=v_filename) for clip, v_filename in rows]
+    items = [_serialize_clip(clip, video=video) for clip, video in rows]
     return PaginatedResponse(items=items, total=total, limit=limit, offset=offset)
 
 
@@ -389,7 +645,7 @@ async def get_clip(
 ):
     """Retrieves single clip by ID."""
     stmt = (
-        select(Clip, Video.filename)
+        select(Clip, Video)
         .outerjoin(Video, Clip.video_id == Video.id)
         .where(Clip.id == clip_id)
     )
@@ -399,8 +655,8 @@ async def get_clip(
     if not row:
         raise NotFoundError(f"Clip with id '{clip_id}' was not found.")
 
-    clip, v_filename = row
-    return _serialize_clip(clip, video_filename=v_filename)
+    clip, video = row
+    return _serialize_clip(clip, video=video)
 
 
 @router.get(
@@ -613,28 +869,59 @@ async def update_clip(
     db: AsyncSession = Depends(get_database)
 ):
     """Updates clip configuration."""
-    stmt = select(Clip).where(Clip.id == clip_id)
-    result = await db.execute(stmt)
-    clip = result.scalar_one_or_none()
+    stmt = (
+        select(Clip, Video)
+        .outerjoin(Video, Clip.video_id == Video.id)
+        .where(Clip.id == clip_id)
+    )
+    row = (await db.execute(stmt)).first()
 
-    if not clip:
+    if not row:
         raise NotFoundError(f"Clip with id '{clip_id}' was not found.")
 
-    # Validate timing if updated
+    clip, video = row
+
+    if clip.status in ("QUEUED", "PROCESSING"):
+        raise ConflictError(f"Cannot modify clip '{clip_id}' while status is '{clip.status}'.")
+
+    if payload.title is not None:
+        clean_title = payload.title.strip()
+        if not clean_title:
+            raise ValidationError("Clip title cannot be blank.")
+    else:
+        clean_title = None
+
     new_start = payload.start_ms if payload.start_ms is not None else clip.start_ms
     new_end = payload.end_ms if payload.end_ms is not None else clip.end_ms
+    duration_ms = _validate_clip_timing_against_video(new_start, new_end, video=video)
 
-    if new_end <= new_start:
-        raise ValidationError("Clip end_ms must be greater than start_ms.")
-    if (new_end - new_start) < 5000:
-        raise ValidationError("Clip duration must be at least 5000 milliseconds (5.0s).")
+    resolved_mode = _resolve_requested_conversion_mode(
+        payload.conversion_mode,
+        payload.aspect_ratio_mode,
+    )
+
+    current_mode = clip.conversion_mode or clip.aspect_ratio_mode
+    structural_change = (
+        new_start != clip.start_ms
+        or new_end != clip.end_ms
+        or (resolved_mode is not None and resolved_mode != current_mode)
+    )
+
+    if structural_change:
+        await _ensure_no_active_export(clip.id, db)
+        _snapshot_legacy_rendered_state(clip)
 
     clip.start_ms = new_start
     clip.end_ms = new_end
-    clip.duration_ms = new_end - new_start
+    clip.duration_ms = duration_ms
+    if clean_title is not None:
+        clip.title = clean_title
+    if resolved_mode is not None:
+        clip.aspect_ratio_mode = resolved_mode
+        clip.conversion_mode = resolved_mode
 
     update_fields = [
-        "title", "aspect_ratio_mode", "conversion_mode", "subtitle_enabled", "subtitle_style_preset",
+        "subtitle_enabled", "subtitle_style_preset",
         "subtitle_font_family", "subtitle_font_size", "subtitle_primary_color",
         "subtitle_highlight_color", "subtitle_outline_color", "subtitle_outline_width",
         "subtitle_vertical_position", "custom_subtitle_text", "status"
@@ -642,17 +929,12 @@ async def update_clip(
     for field in update_fields:
         val = getattr(payload, field, None)
         if val is not None:
-            if field in ("aspect_ratio_mode", "conversion_mode"):
-                val = normalize_conversion_mode(val)
-                setattr(clip, "aspect_ratio_mode", val)
-                setattr(clip, "conversion_mode", val)
-            else:
-                setattr(clip, field, val)
+            setattr(clip, field, val)
 
     await db.commit()
     await db.refresh(clip)
 
-    return _serialize_clip(clip)
+    return _serialize_clip(clip, video=video)
 
 
 @router.delete(

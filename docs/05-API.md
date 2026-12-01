@@ -685,54 +685,44 @@ data: {"gpu_vram_used_mb":1120,"gpu_vram_free_mb":2976,"cpu_load":24.0}
 - **Response Status:** `200 OK`.
 
 ### 9.3 `GET /api/v1/clips/{clip_id}`
-- **Purpose:** Retrieves full studio configuration for editing.
+- **Purpose:** Retrieves full studio configuration for editing, including parent source video bounds (`video_duration_ms`, `source_width`, `source_height`, `source_fps`, `source_has_audio`), last-rendered baseline (`rendered_start_ms`, `rendered_end_ms`, `rendered_conversion_mode`), and `media_needs_rerender` sync status.
 - **Response Status:** `200 OK`.
 
 ### 9.4 `PATCH /api/v1/clips/{clip_id}`
-- **Purpose:** Real-time update of trim boundaries, aspect ratio mode, and subtitle styling.
+- **Purpose:** Real-time update of title, source trim boundaries (`start_ms`, `end_ms`), framing `conversion_mode` (`BLUR_PAD`, `CROP_CENTER`, `FIT_LETTERBOX`), and subtitle metadata.
+- **Validation & Guards (Phase 19):**
+  - Rejects blank titles (`422`), reversed/short boundaries (`< 5000 ms`, `422`), `end_ms` exceeding parent `Video.duration_seconds` (`422`), and unrecognized conversion modes (`422`).
+  - Rejects mutations while the clip is `QUEUED`/`PROCESSING` or while structural boundary/framing changes conflict with an active `QUEUED`/`RENDERING` burn-in `ExportJob` (`409 Conflict`).
+  - Structural edits preserve `rendered_*` fields cleanly so `media_needs_rerender=true` accurately signals that the physical 9:16 MP4 on disk must be re-rendered before burn-in export.
 - **Request Body (`ClipUpdateRequest`):**
   ```json
   {
     "title": "Stop Waiting — Create Now",
     "start_ms": 44000,
     "end_ms": 81500,
-    "aspect_ratio_mode": "BLUR_PAD",
-    "subtitle_font_family": "Montserrat",
-    "subtitle_font_size": 26,
-    "subtitle_highlight_color": "#00FFCC",
-    "subtitle_vertical_position": "BOTTOM"
+    "conversion_mode": "CROP_CENTER",
+    "aspect_ratio_mode": "CROP_CENTER"
   }
   ```
 - **Response Status:** `200 OK`.
 
-### 9.5 `DELETE /api/v1/clips/{clip_id}`
-- **Purpose:** Deletes clip configuration and intermediate cuts.
-- **Response Status:** `204 No Content`.
+### 9.5 `POST /api/v1/clips/{clip_id}/render` (Phase 19)
+- **Purpose:** Applies optional title, boundary, and framing mode updates to an **existing** clip and enqueues in-place 9:16 vertical MP4 rendering (`CLIP_GENERATION`) via sequential `JobQueueManager` without creating duplicate clip records.
+- **Guards:** Enforces `Video` duration bounds (`422`), valid framing modes (`422`), active job conflict check (`409`), and active export conflict check (`409`).
+- **Response Status:** `202 Accepted` returning `{ job_id, clip_id, video_id, status, message, clip }`.
 
-### 9.6 `GET /api/v1/clips/{clip_id}/subtitles.ass`
-- **Purpose:** Downloads dynamically compiled ASS subtitle file for client-side preview rendering. Activates in Phase 18 — Subtitle & Caption Engine (Architecture defined in `docs/19-SUBTITLE-API-CONTRACTS.md`).
-- **Current Status (Phase 18.1):** Architecture & API contracts specified. Endpoint remains intentionally unavailable (`501 Not Implemented`) during Phase 18.1 (Architecture & Documentation phase), and will be activated in Phase 18.2 implementation.
-- **Content-Type:** `application/json` (501 response); `text/x-ssa` (upon Phase 18.2 activation).
-- **Response Status:** `501 Not Implemented` (interim status until Phase 18.2 implementation).
-- **Response Schema (`501 Not Implemented`):**
-  ```json
-  {
-    "error_code": "NOT_IMPLEMENTED",
-    "detail": "ASS subtitle generation is not implemented yet. This functionality belongs to Phase 18 — Subtitle & Caption Engine. The endpoint remains intentionally unavailable during Phase 17.",
-    "error": {
-      "code": "NOT_IMPLEMENTED",
-      "message": "ASS subtitle generation is not implemented yet. This functionality belongs to Phase 18 — Subtitle & Caption Engine. The endpoint remains intentionally unavailable during Phase 17.",
-      "details": null
-    }
-  }
-  ```
+### 9.6 `DELETE /api/v1/clips/{clip_id}`
+- **Purpose:** Deletes clip record and intermediate asset on disk.
+- **Response Status:** `200 OK`.
+
+### 9.7 `GET /api/v1/clips/{clip_id}/subtitles.ass`
+- **Purpose:** Returns the dynamically compiled UTF-8 ASS subtitle file for the clip's active subtitle track (activated in Phase 18.3, `404 RESOURCE_NOT_FOUND` if no active subtitle track exists).
+- **Content-Type:** `text/x-ssa; charset=utf-8`.
 - **Related Phase 18 Subtitle Endpoints (Defined in `docs/19-SUBTITLE-API-CONTRACTS.md`):**
   - `POST /api/v1/clips/{clip_id}/subtitles/generate`
   - `GET /api/v1/clips/{clip_id}/subtitles`
-  - `PUT /api/v1/clips/{clip_id}/subtitles`
-  - `PUT /api/v1/clips/{clip_id}/subtitles/events/{event_id}`
-  - `GET /api/v1/subtitles/presets`
-  - `DELETE /api/v1/clips/{clip_id}/subtitles`
+  - `PUT /api/v1/clips/{clip_id}/subtitles/style` & `/reset`
+  - `POST/PUT/DELETE /api/v1/clips/{clip_id}/subtitles/events*`
 
 ---
 

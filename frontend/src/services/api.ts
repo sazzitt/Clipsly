@@ -14,6 +14,8 @@ import {
   Clip,
   ClipGenerationRequest,
   ClipGenerationResponse,
+  ClipRenderRequest,
+  ClipUpdateRequest,
   DashboardSummary,
   ExportJob,
   ExportTriggerRequest,
@@ -413,6 +415,18 @@ export const api = {
     },
     get: (clipId: string, signal?: AbortSignal) =>
       request<Clip>(`/clips/${clipId}`, { method: "GET", signal }),
+    update: (clipId: string, payload: ClipUpdateRequest, signal?: AbortSignal) =>
+      request<Clip>(`/clips/${encodeURIComponent(clipId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    render: (clipId: string, payload?: ClipRenderRequest, signal?: AbortSignal) =>
+      request<ClipGenerationResponse>(`/clips/${encodeURIComponent(clipId)}/render`, {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+        signal,
+      }),
     generate: (payload: ClipGenerationRequest, signal?: AbortSignal) =>
       request<ClipGenerationResponse>("/clips/generate", {
         method: "POST",

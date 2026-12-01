@@ -210,19 +210,13 @@ export function useSubtitleWorkstation({
     setError(null);
 
     try {
-      // 1. Load active subtitle track first; auto-generate on 404 if transcript exists
+      // 1. Load active subtitle track (do not auto-generate on 404; Studio displays Generate Subtitles action)
       let loadedTrack: SubtitleTrack | null = null;
       try {
         loadedTrack = await api.subtitles.getTrack(clipId);
       } catch (err) {
         if (err instanceof ClipslyApiError && err.statusCode === 404) {
-          try {
-            loadedTrack = await api.subtitles.generateTrack(clipId, {
-              preset_name: "KARAOKE_AMBER",
-            });
-          } catch {
-            loadedTrack = null;
-          }
+          loadedTrack = null;
         }
       }
 

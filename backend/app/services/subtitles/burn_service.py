@@ -535,6 +535,17 @@ async def validate_burn_in_prerequisites(
             f"Clip '{safe_clip_id}' must be COMPLETED before subtitle burn-in (current status: '{clip.status}')."
         )
 
+    current_mode = clip.conversion_mode or clip.aspect_ratio_mode
+    if clip.rendered_start_ms is not None and (
+        clip.rendered_start_ms != clip.start_ms
+        or clip.rendered_end_ms != clip.end_ms
+        or (clip.rendered_conversion_mode or current_mode) != current_mode
+    ):
+        raise ConflictError(
+            "Clip timing or framing was modified after the 9:16 MP4 was rendered. "
+            "Re-render the 9:16 clip video before burning subtitles."
+        )
+
     if not clip.output_path:
         raise NotFoundError(f"Clip '{safe_clip_id}' has no generated video file path.")
 

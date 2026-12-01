@@ -133,7 +133,7 @@ export const ExportsPage: React.FC = () => {
   return (
     <PageContainer
       title="Export Queue"
-      description="Monitor hardware-accelerated NVENC video rendering and manage finished 9:16 vertical exports."
+      description="Monitor FFmpeg 9:16 vertical exports (NVENC GPU or libx264 CPU fallback) and manage finished MP4 files."
       action={
         <Button
           variant="outline"
