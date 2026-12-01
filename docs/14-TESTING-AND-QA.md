@@ -820,8 +820,27 @@ Executed against live FastAPI + Vite dev servers in headless Microsoft Edge usin
 
 ---
 
-## 19. Current Status & Next Steps
+## 19. Phase 20: Integrations, Testing, Debugging & Final QA Verification
 
-- **Status:** **PHASE 19.1.1 (FINAL CLIP EDITOR REGRESSION VERIFICATION) COMPLETED & VERIFIED.**
-- **Active Suites:** **307 backend pytest tests passing (100%)**, **173 frontend Vitest tests across 20 files passing (100%)**, ESLint clean, TypeScript + Vite build clean (`1687` modules), and live browser + FFprobe E2E verified.
-- **Next Phase:** Stop Condition Enforced — awaiting explicit user approval before starting Phase 20.
+- **Parent Commit Audited:** `02934c6` (`main`)
+- **Final Post-Edit Test Results:**
+  - **Backend Database & App Check:** `alembic -c backend/alembic.ini current` at `22ca2040e8ea (head)`, `from backend.app.main import app` import succeeded (`FastAPI app import OK`).
+  - **Backend Pytest Suite:** `310 passed in 156.09s (0:02:36)` (`0` failed, `0` skipped), including new audit regression tests in `backend/tests/test_phase20_audit.py`.
+  - **Frontend Static & Test Gates:** `npm run lint` (`eslint .`) exited `0`; `npx vitest run` passed `21 test files (21)`, `179 tests (179)` in `24.47s` (including `src/test/phase20-integration.test.tsx` Tests 1–6); `tsc -b && vite build` (`vite v6.4.6`) compiled `1687` modules cleanly in `13.04s`.
+- **Live End-to-End Integration (`verify_phase20_e2e.py`):**
+  - Real `305.0s` H.264/AAC video uploaded & validated (`5.23s`), WAV extracted (`1.73s`), Faster-Whisper `base` (`device=cuda`, `compute=float16`, `130` words, `9` segments) + Silero VAD completed (`9.32s`), highlights scored (`count=2`, `top_score=85.0`, `1.89s`), `BLUR_PAD` clip generated (`26.42s`), Live Studio `CROP_CENTER` re-rendered in place (`3.4s`), and `libx264` + `libass` burned export completed (`3.5s`, verified `1080x1920`, `8.0s`, `922,944` bytes).
+  - Responsive audit across 12 desktop (`1440x900`) and 4 mobile (`390x844`) views recorded `0px` horizontal overflow, `0` console errors, `0` page errors, `0` HTTP 5xx responses, and clean `storage/temp/` state (`['.gitkeep']`).
+- **Key Defects Resolved in Phase 20:**
+  1. Fractional Whisper/VAD timestamps (`0.16s`, `28.54s`) in `GenerateClipModal.tsx` and `HighlightEditDialog.tsx` updated to `step="any"`.
+  2. `VideoDetailPage.tsx` background reloads no longer unmount active modals/completion panels.
+  3. `backend/app/api/v1/clips.py` enforces path privacy, error redaction, sanitized download filenames, and storage confinement on clip/`.ass` deletion.
+  4. `backend/app/services/queue.py` and `backend/app/main.py` reconcile interrupted jobs, audio assets, clips, and temp files on startup without clobbering prior valid rendered outputs.
+  5. `StoragePage.tsx` and `SettingsPage.tsx` now display live API telemetry, with a StrictMode `AbortError` guard preventing transient error flashes on mount.
+
+---
+
+## 20. Current Status & Release Verdict
+
+- **Status:** **PHASE 20 (INTEGRATIONS, TESTING, DEBUGGING & FINAL QA) COMPLETED & VERIFIED.**
+- **Release Verdict:** **READY WITH LIMITATIONS** — core local workstation workflow is verified end-to-end; known limitations are CPU `libx264` fallback on host NVIDIA Driver `596.49` (NVENC `13.0` vs FFmpeg `9.0.2` requiring `13.1`), unimplemented `AUTO_TRACK` speaker tracking / superseded `backend/scripts/diagnose.py`, and single-user loopback dev posture (`DEBUG=True` default).
+- **Stop Condition:** Halted prior to Phase 21.

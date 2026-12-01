@@ -30,12 +30,16 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.info("Database connection initialized successfully (WAL mode verified).")
         try:
             from backend.app.services.subtitles.burn_service import reconcile_incomplete_exports
+            from backend.app.services.queue import reconcile_interrupted_startup_state
             async with AsyncSessionLocal() as recovery_session:
                 recovery_summary = await reconcile_incomplete_exports(recovery_session)
                 if any(recovery_summary.values()):
                     logger.warning("Startup export reconciliation summary: %s", recovery_summary)
+                queue_summary = await reconcile_interrupted_startup_state(recovery_session)
+                if any(queue_summary.values()):
+                    logger.warning("Startup job reconciliation summary: %s", queue_summary)
         except Exception as exc:
-            logger.error("Startup export reconciliation failed: %s", exc)
+            logger.error("Startup recovery reconciliation failed: %s", exc)
     else:
         logger.error("Database connection failed during startup initialization.")
 

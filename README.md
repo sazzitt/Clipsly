@@ -8,11 +8,11 @@ Operating entirely on local hardware (optimized for ASUS TUF A15 with NVIDIA RTX
 
 ## Technical Stack
 
-- **Frontend:** React 18, Vite 5, TypeScript 5, Tailwind CSS, shadcn/ui, Lucide Icons
+- **Frontend:** React 18, Vite 6, TypeScript 5, Tailwind CSS, shadcn/ui, Lucide Icons
 - **Backend:** Python 3.14 / 3.10+, FastAPI, Uvicorn, Pydantic v2
 - **Database:** SQLite 3 (WAL mode) via SQLAlchemy 2.0 Async & aiosqlite, Alembic
-- **Media Pipeline:** FFmpeg 7+ (with NVIDIA NVENC `h264_nvenc` and `libass`)
-- **Speech-to-Text:** Faster-Whisper (CTranslate2) with Silero VAD
+- **Media Pipeline:** FFmpeg 9+ (`libass`, `h264_nvenc` when supported by the host NVIDIA driver, automatic `libx264` CPU fallback)
+- **Speech-to-Text:** Faster-Whisper (CTranslate2, CUDA Float16 or CPU Int8 fallback) with Silero VAD
 - **Highlight Engine:** Heuristic 4D Scoring Engine with optional external AI augmentation
 
 ---
@@ -21,18 +21,18 @@ Operating entirely on local hardware (optimized for ASUS TUF A15 with NVIDIA RTX
 
 ### 1. Prerequisites
 - **Windows 11 (64-bit)**
-- **Python 3.10+ (64-bit)**
-- **Node.js 18+ LTS** and **npm**
-- **FFmpeg 6.0+** with `h264_nvenc` and `libass` on system `PATH`
-- **NVIDIA GPU** with updated Studio/Game-Ready drivers
+- **Python 3.10+ (64-bit)** (`3.14.3` verified)
+- **Node.js 18+ LTS** and **npm** (`Node.js 24.14.0` verified)
+- **FFmpeg 6.0+** with `libass` (and `h264_nvenc` if driver matches encoder NVENC API) on system `PATH`
+- **NVIDIA GPU** with updated Studio/Game-Ready drivers (optional for CUDA Faster-Whisper acceleration; encoding automatically falls back to `libx264` on CPU if NVENC API mismatches)
 
 ### 2. Backend Setup
 ```powershell
-# In repository root
+# In repository root (Clipsly/)
 .\.venv\Scripts\Activate.ps1
 pip install -r backend/requirements.txt
-alembic upgrade head
-uvicorn backend.app.main:app --host 127.0.0.1 --port 8000 --reload
+alembic -c backend/alembic.ini upgrade head
+.\.venv\Scripts\uvicorn.exe backend.app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
 ### 3. Frontend Setup
@@ -41,6 +41,8 @@ cd frontend
 npm install
 npm run dev
 ```
+
+Press `Ctrl+C` in each terminal to stop the development servers cleanly; generated clips reside under `storage/clips/` and final burned exports under `storage/exports/`.
 
 ---
 

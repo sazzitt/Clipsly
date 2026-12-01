@@ -1,12 +1,17 @@
 import asyncio
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Set, Tuple
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import settings
 from backend.app.core.database import AsyncSessionLocal
 from backend.app.core.exceptions import ConflictError, NotFoundError
+from backend.app.models.audio_asset import AudioAsset
+from backend.app.models.clip import Clip
 from backend.app.models.processing_job import ProcessingJob
 
 logger = logging.getLogger("clipsly.job_queue")
@@ -262,6 +267,93 @@ class JobQueueManager:
             except Exception as e:
                 logger.error("Unexpected error in JobQueue worker loop: %s", e)
                 await asyncio.sleep(0.5)
+
+
+async def reconcile_interrupted_startup_state(db: AsyncSession) -> Dict[str, int]:
+    """Reconciles non-export queued/processing DB records and leftover temp files on startup.
+
+    Runs prior to JobQueueManager worker start:
+    - Purges interrupted `upload_*.tmp` and `temp_*.wav` scratch files from `TEMP_DIR`.
+    - Transitions stale `PENDING`/`QUEUED`/`PROCESSING` `ProcessingJob` rows to `INTERRUPTED`.
+    - Marks interrupted `AudioAsset(status='PROCESSING')` rows as `FAILED`.
+    - Marks interrupted `Clip(status in ('QUEUED', 'PROCESSING'))` rows as `FAILED` while
+      preserving valid prior `output_path` and `rendered_*` fields on disk.
+    - Leaves existing `COMPLETED`, `FAILED`, `CANCELLED`, `DRAFT`, `READY`, and valid files untouched.
+    """
+    purged_temp_files = 0
+    interrupted_jobs = 0
+    recovered_audio_assets = 0
+    recovered_clips = 0
+
+    settings.TEMP_DIR.mkdir(parents=True, exist_ok=True)
+    for scratch_file in list(settings.TEMP_DIR.glob("upload_*.tmp")) + list(settings.TEMP_DIR.glob("temp_*.wav")):
+        if scratch_file.is_file():
+            try:
+                scratch_file.unlink()
+                purged_temp_files += 1
+            except OSError:
+                pass
+
+    now = datetime.now(timezone.utc)
+    stale_jobs = (
+        await db.execute(
+            select(ProcessingJob).where(ProcessingJob.status.in_(("PENDING", "QUEUED", "PROCESSING")))
+        )
+    ).scalars().all()
+    for pjob in stale_jobs:
+        pjob.status = "INTERRUPTED"
+        pjob.current_step = "Interrupted"
+        pjob.error_message = pjob.error_message or "Processing interrupted by application restart; safe to retry."
+        pjob.process_pid = None
+        pjob.completed_at = pjob.completed_at or now
+        interrupted_jobs += 1
+
+    stale_audio = (
+        await db.execute(
+            select(AudioAsset).where(AudioAsset.status == "PROCESSING")
+        )
+    ).scalars().all()
+    for asset in stale_audio:
+        asset.status = "FAILED"
+        asset.error_message = "Audio extraction interrupted by application restart; safe to re-extract."
+        recovered_audio_assets += 1
+
+    storage_root = settings.STORAGE_DIR.resolve()
+    workspace_root = storage_root.parent
+    stale_clips = (
+        await db.execute(
+            select(Clip).where(Clip.status.in_(("QUEUED", "PROCESSING")))
+        )
+    ).scalars().all()
+    for clip in stale_clips:
+        clip.status = "FAILED"
+        clip.error_message = "Clip generation interrupted by application restart; safe to re-render."
+        has_valid_prior_file = False
+        if clip.output_path:
+            p = Path(clip.output_path)
+            if not p.is_absolute():
+                p = workspace_root / clip.output_path
+            try:
+                resolved = p.resolve()
+                has_valid_prior_file = (
+                    resolved.is_relative_to(storage_root)
+                    and resolved.is_file()
+                    and resolved.stat().st_size > 0
+                )
+            except OSError:
+                has_valid_prior_file = False
+        if not has_valid_prior_file:
+            clip.output_path = None
+            clip.output_filename = None
+        recovered_clips += 1
+
+    await db.commit()
+    return {
+        "purged_temp_files": purged_temp_files,
+        "interrupted_jobs": interrupted_jobs,
+        "recovered_audio_assets": recovered_audio_assets,
+        "recovered_clips": recovered_clips,
+    }
 
 
 # Global singleton instance

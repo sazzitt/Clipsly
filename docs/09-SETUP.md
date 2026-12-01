@@ -1,8 +1,8 @@
 # Environment Setup & Developer Guide
 
 **Project Name:** AI Video Clipper (Working Title: Clipsly)  
-**Document Version:** 1.0.0  
-**Status:** IMPLEMENTED & VERIFIED (Phase 06)  
+**Document Version:** 1.1.0  
+**Status:** IMPLEMENTED & VERIFIED (Phase 20)  
 **Author:** DevOps & Systems Infrastructure Engineer  
 **Host Target Machine:** ASUS TUF A15 Laptop (Tested and Verified)
 
@@ -25,7 +25,7 @@ The development environment has been initialized and verified directly on the ta
 | **npm** | npm 11.9.0 | `npm --version` | **VERIFIED** |
 | **Git** | Git for Windows 2.55.0 | `git --version` | **VERIFIED** |
 | **FFmpeg** | FFmpeg 9.0.2-full_build (gyan.dev) | `ffmpeg -version` | **VERIFIED** |
-| **NVENC Support** | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` | `ffmpeg -encoders` | **VERIFIED** |
+| **NVENC Support** | `h264_nvenc`, `hevc_nvenc`, `av1_nvenc` listed (`runtime_available=False` on Driver 596.49 / NVENC 13.0 vs FFmpeg 9.0.2 needing 13.1; automatic `libx264` CPU fallback) | `ffmpeg -encoders` | **VERIFIED** |
 | **libass Support** | Subtitles and ASS filter available | `ffmpeg -filters` | **VERIFIED** |
 
 ---
@@ -85,8 +85,8 @@ pip install -r backend/requirements.txt
 # Ensure FFmpeg/FFprobe is on system PATH (required for media validation)
 ffprobe -version
 
-# Apply latest database schema migrations
-alembic upgrade head
+# Apply latest database schema migrations (use -c backend/alembic.ini from repo root)
+alembic -c backend/alembic.ini upgrade head
 ```
 
 ### Step 2: Frontend Setup
@@ -96,15 +96,20 @@ npm install
 cd ..
 ```
 
-### Step 3: Run Automated Verification Suite
+### Step 3: Run Verification Checks
 ```powershell
-# Validates directory structure, SQLite WAL mode, Uvicorn health endpoint, and logging
-.\.venv\Scripts\python.exe scripts/verify_phase06.py
+# Validates database migration state and backend tests
+.\.venv\Scripts\alembic.exe -c backend/alembic.ini current
+.\.venv\Scripts\pytest.exe -v backend/tests
 ```
 
-### Step 4: Run Backend Pytest Suite
+### Step 4: Run Frontend Checks
 ```powershell
-.\.venv\Scripts\pytest.exe -v backend/tests
+cd frontend
+npm run lint
+npx vitest run
+npm run build
+cd ..
 ```
 
 ### Step 5: Launch Backend Development Server
@@ -112,8 +117,9 @@ cd ..
 # Starts FastAPI server on strict localhost binding
 .\.venv\Scripts\uvicorn.exe backend.app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-- Interactive Swagger UI: `http://127.0.0.1:8000/docs`
+- Interactive Swagger UI: `http://127.0.0.1:8000/docs` (enabled when `DEBUG=True`)
 - Health Endpoint: `http://127.0.0.1:8000/api/v1/system/health`
+- Startup lifespan automatically runs WAL pragmas and interrupted job/export recovery (`reconcile_interrupted_startup_state`, `reconcile_incomplete_exports`).
 
 ### Step 6: Launch Frontend Development Server
 In a second terminal:
@@ -123,6 +129,7 @@ npm run dev
 ```
 - Frontend UI: `http://127.0.0.1:5173`
 - All requests to `/api/*` are transparently proxied by Vite to `http://127.0.0.1:8000`.
+- Press `Ctrl+C` in each terminal to shut down cleanly. Final burned exports are written under `storage/exports/`.
 
 ---
 

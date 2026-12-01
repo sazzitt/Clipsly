@@ -1,8 +1,8 @@
 # Troubleshooting & Diagnostics Guide
 
 **Project Name:** AI Video Clipper (Working Title: Clipsly)  
-**Document Version:** 0.1.0  
-**Status:** PLANNED (To be maintained and expanded across Phases 18 through 20)  
+**Document Version:** 1.0.0  
+**Status:** IMPLEMENTED & VERIFIED (Phase 20)  
 **Author:** Systems Support & Diagnostics Engineer  
 
 ---
@@ -26,14 +26,13 @@ Due to the complex interactions between Windows 11 host environments, NVIDIA GPU
   3. Force garbage collection: Ensure `del model` and Python memory cleanup runs immediately following transcription.
   4. Trigger automatic CPU fallback: Configure the backend setting `FORCE_CPU_TRANSCRIPTION=true` to utilize the 8-core AMD Ryzen 7 processor.
 
-### 2.2 Missing FFmpeg NVENC Hardware Acceleration
-- **Symptom:** FFmpeg video rendering fails with `Unknown encoder 'h264_nvenc'` or `Cannot load nvcuda.dll`.
-- **Root Cause:** The installed FFmpeg binary was compiled without NVENC support or NVIDIA display drivers are outdated.
+### 2.2 Missing or Mismatched FFmpeg NVENC Hardware Acceleration
+- **Symptom:** FFmpeg video rendering fails with `Unknown encoder 'h264_nvenc'`, `Cannot load nvcuda.dll`, or `Driver does not support the required nvenc API version` (for example, FFmpeg `9.0.2` compiled against NVENC API `13.1` running on NVIDIA Driver `596.49` / NVENC API `13.0`).
+- **Root Cause:** The installed FFmpeg binary was compiled without NVENC support or requires a newer NVIDIA NVENC API version than the installed host driver exposes.
 - **Resolution Playbook:**
-  1. Verify encoder support: `ffmpeg -encoders | findstr nvenc`.
-  2. If missing, install a full GPL build of FFmpeg (e.g., from `gyan.dev` or via `winget install Gyan.FFmpeg`).
-  3. Update NVIDIA drivers to version 550+ from the official NVIDIA website.
-  4. Fall back to CPU encoding: Set video codec to `libx264` with `preset=fast`.
+  1. Verify runtime encoder probe via `GET /api/v1/system/hardware` (`nvenc.runtime_available`).
+  2. When `runtime_available` is `false`, Clipsly automatically falls back to CPU `libx264` (`preset=fast`) for clip generation and subtitle burn-in while still allowing CUDA acceleration for Faster-Whisper if available.
+  3. To re-enable hardware NVENC encoding, upgrade the NVIDIA GPU driver to a release supporting the installed FFmpeg build's NVENC API version (or install an FFmpeg build targeting NVENC API `13.0`).
 
 ### 2.3 Audio-Video Drift (Desynchronization)
 - **Symptom:** In exported clips, speaker lip movements do not match audio, or subtitles gradually drift out of sync over time.
@@ -176,30 +175,31 @@ Due to the complex interactions between Windows 11 host environments, NVIDIA GPU
   1. In unit tests asserting error visibility, use `screen.getAllByText(...)` and assert that at least one instance appears: `expect(screen.getAllByText(/Unsupported format/i).length).toBeGreaterThanOrEqual(1)`.
   2. Alternatively, query by accessible role or container: `within(screen.getByRole("alert")).getByText(...)`.
 
----
+### 2.23 Interrupted Background Jobs After Unclean Shutdown (Phase 20)
+- **Symptom:** After terminating Uvicorn mid-job (`SIGTERM`/power loss), orphaned `ProcessingJob`, `AudioAsset`, `Clip`, or `ExportJob` records remain stuck in `PENDING`/`QUEUED`/`PROCESSING`, alongside leftover `upload_*.tmp` or `temp_*.wav` scratch files.
+- **Root Cause:** In-memory worker threads/subprocesses exited before writing terminal DB states.
+- **Resolution Playbook:**
+  1. Restart the FastAPI server; the lifespan hook invokes `reconcile_interrupted_startup_state` and `reconcile_incomplete_exports`.
+  2. Orphaned jobs are transitioned to `INTERRUPTED` or `FAILED`, valid pre-existing `rendered_*` MP4 files on clips are preserved, and temp scratch files are removed automatically.
 
-## 3. Automated Diagnostics Scripts (Planned for Phase 18)
-
-During Phase 18, a standalone diagnostic script (`backend/scripts/diagnose.py`) will be developed to verify:
-- NVIDIA GPU detection and free VRAM headroom via NVML.
-- FFmpeg binary version and availability of `h264_nvenc` and `libass`.
-- Write permissions and available SSD disk space across all `/storage/` directories.
-- SQLite database integrity (`PRAGMA integrity_check;`).
-
----
-
-## 4. Planned Sections for Phase 18–20 Specification
-
-During Phase 18 through 20, this document will be expanded to include:
-- Complete log format specifications and log level configurations.
-- Windows Event Viewer integration for driver crash diagnosis.
-- End-to-end trace debugging recipes.
+### 2.24 Fractional Timestamp Inputs Blocked by Browser Validation (Phase 20)
+- **Symptom:** Generating or editing a clip from Whisper/VAD timestamps (e.g., `0.16s` to `28.54s`) silently fails to submit when using `<input type="number" step="0.1">`.
+- **Root Cause:** HTML5 constraint validation rejects two-decimal values that are not multiples of `0.1`.
+- **Resolution Playbook:**
+  1. All start/end second `<input type="number">` controls in `GenerateClipModal.tsx` and `HighlightEditDialog.tsx` use `step="any"` while server-side schemas validate minimum clip duration (`>= 5000ms`) and finite bounds.
 
 ---
 
-## 5. Current Status & Next Steps
+## 3. Live Diagnostics Endpoints (Superseding `diagnose.py`)
 
-- **Status:** ACTIVE & EXPANDED (Phase 06, 07, 08, 09, 10, 11, 12 playbooks documented).
-- **Phase 12 Ingestion Status:** Complete & Verified (streaming upload, ffprobe integrity checks, path containment, atomic storage).
-- **Immediate Dependency:** Phase 13 Audio Extraction & Preprocessing Pipeline.
-- **Execution Target:** Phase 18 through Phase 20 for full automation.
+Note: The early planned standalone script `backend/scripts/diagnose.py` was **superseded** by live FastAPI diagnostic endpoints and the `/storage` web telemetry view:
+- `GET /api/v1/system/health` — Database WAL status, active job counts, CUDA/NVENC readiness, and uptime.
+- `GET /api/v1/system/hardware` — Live GPU/VRAM telemetry, NVENC probe status, and disk headroom.
+- `GET /api/v1/system/dashboard` — Consolidated storage bytes, clip/export counts, and recent job summaries.
+
+---
+
+## 4. Current Status
+
+- **Status:** IMPLEMENTED & VERIFIED (Phase 20 Troubleshooting Playbooks Complete).
+- **Coverage:** Covers host CUDA/NVENC driver mismatches, SQLite WAL recovery, unclean shutdown job reconciliation, and browser validation edge cases.

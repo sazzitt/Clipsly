@@ -107,9 +107,11 @@ export const VideoDetailPage: React.FC = () => {
   const [selectedHighlightForClip, setSelectedHighlightForClip] = useState<Highlight | null>(null);
   const [showManualClipModal, setShowManualClipModal] = useState<boolean>(false);
 
-  const loadVideoDetails = useCallback(async () => {
+  const loadVideoDetails = useCallback(async (background = false) => {
     if (!id) return;
-    setIsLoading(true);
+    if (!background) {
+      setIsLoading(true);
+    }
     setError(null);
 
     try {
@@ -207,7 +209,7 @@ export const VideoDetailPage: React.FC = () => {
           setActiveAudioJobId(null);
           setAudioJob(null);
           toast.success("Audio Extraction Complete", "16kHz mono WAV asset generated and validated.");
-          loadVideoDetails();
+          loadVideoDetails(true);
         } else if (st === "FAILED" || st === "CANCELLED") {
           clearInterval(interval);
           setActiveAudioJobId(null);
@@ -217,7 +219,7 @@ export const VideoDetailPage: React.FC = () => {
           } else {
             toast.info("Audio Extraction Cancelled", "Job was cancelled.");
           }
-          loadVideoDetails();
+          loadVideoDetails(true);
         }
       } catch {
         clearInterval(interval);
@@ -244,7 +246,7 @@ export const VideoDetailPage: React.FC = () => {
           setActiveTranscriptionJobId(null);
           setTranscriptionJob(null);
           toast.success("Transcription Complete", "Speech-to-text transcript generated with word timestamps.");
-          loadVideoDetails();
+          loadVideoDetails(true);
         } else if (st === "FAILED" || st === "CANCELLED") {
           clearInterval(interval);
           setActiveTranscriptionJobId(null);
@@ -254,7 +256,7 @@ export const VideoDetailPage: React.FC = () => {
           } else {
             toast.info("Transcription Cancelled", "Job was cancelled.");
           }
-          loadVideoDetails();
+          loadVideoDetails(true);
         }
       } catch {
         clearInterval(interval);
@@ -281,7 +283,7 @@ export const VideoDetailPage: React.FC = () => {
           setActiveHighlightJobId(null);
           setHighlightJob(null);
           toast.success("Highlight Detection Complete", "Candidate highlights generated and ranked.");
-          loadVideoDetails();
+          loadVideoDetails(true);
         } else if (st === "FAILED" || st === "CANCELLED") {
           clearInterval(interval);
           setActiveHighlightJobId(null);
@@ -291,7 +293,7 @@ export const VideoDetailPage: React.FC = () => {
           } else {
             toast.info("Detection Cancelled", "Highlight detection job was cancelled.");
           }
-          loadVideoDetails();
+          loadVideoDetails(true);
         }
       } catch {
         clearInterval(interval);
@@ -332,7 +334,7 @@ export const VideoDetailPage: React.FC = () => {
       toast.info("Detection Cancelled", "Highlight detection job was cancelled.");
       setActiveHighlightJobId(null);
       setHighlightJob(null);
-      loadVideoDetails();
+      loadVideoDetails(true);
     } catch (err: unknown) {
       toast.error("Failed to Cancel Job", err instanceof Error ? err.message : "Could not cancel detection job.");
     }
@@ -416,7 +418,7 @@ export const VideoDetailPage: React.FC = () => {
 
       if (res.status === "COMPLETED" && res.audio_asset) {
         toast.success("Audio Asset Ready", "Using validated 16kHz mono WAV asset.");
-        await loadVideoDetails();
+        await loadVideoDetails(true);
       } else {
         setActiveAudioJobId(res.job_id);
         toast.info("Audio Extraction Started", "Extracting 16kHz mono WAV for local transcription...");
@@ -1141,7 +1143,7 @@ export const VideoDetailPage: React.FC = () => {
               onJobCancelled={() => {
                 setActiveTranscriptionJobId(null);
                 setTranscriptionJob(null);
-                loadVideoDetails();
+                loadVideoDetails(true);
               }}
               onExtractAudioRequested={() => {
                 handleExtractAudio(false);
@@ -1361,7 +1363,7 @@ export const VideoDetailPage: React.FC = () => {
           initialEndMs={selectedHighlightForClip.end_ms ?? Math.round((selectedHighlightForClip.end_time || 0) * 1000)}
           videoTitle={video.original_filename || video.filename}
           videoDurationSeconds={video.duration_seconds}
-          onClipGenerated={() => loadVideoDetails()}
+          onClipGenerated={() => loadVideoDetails(true)}
         />
       )}
 
@@ -1376,7 +1378,7 @@ export const VideoDetailPage: React.FC = () => {
           initialEndMs={Math.min(15000, Math.round(video.duration_seconds * 1000))}
           videoTitle={video.original_filename || video.filename}
           videoDurationSeconds={video.duration_seconds}
-          onClipGenerated={() => loadVideoDetails()}
+          onClipGenerated={() => loadVideoDetails(true)}
         />
       )}
 

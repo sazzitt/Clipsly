@@ -57,6 +57,8 @@ from backend.app.services.subtitles import (
 )
 from backend.app.api.v1.exports import ClipExportRenderOptions, trigger_clip_burn_in_export
 from backend.app.models.subtitle_track import SubtitleTrack
+from backend.app.services.subtitles.ass_storage import delete_ass_file
+from backend.app.services.subtitles.burn_service import redact_host_paths, sanitize_filename_slug
 
 router = APIRouter(prefix="/clips", tags=["Clips"])
 
@@ -220,6 +222,27 @@ def _snapshot_legacy_rendered_state(clip: Clip) -> None:
         clip.rendered_conversion_mode = clip.conversion_mode or clip.aspect_ratio_mode
 
 
+def _format_public_storage_path(
+    raw_path: Optional[str],
+    fallback_filename: Optional[str] = None,
+) -> Optional[str]:
+    """Formats a stored media or ASS path as workspace-relative POSIX without leaking host prefixes."""
+    if not raw_path:
+        return None
+    candidate = Path(raw_path)
+    workspace_root = settings.STORAGE_DIR.parent.resolve()
+    storage_root = settings.STORAGE_DIR.resolve()
+    resolved = candidate.resolve() if candidate.is_absolute() else (workspace_root / candidate).resolve()
+    if resolved.is_relative_to(storage_root):
+        try:
+            return resolved.relative_to(workspace_root).as_posix()
+        except ValueError:
+            return fallback_filename or resolved.name
+    if not candidate.is_absolute():
+        return raw_path.replace("\\", "/")
+    return fallback_filename or candidate.name
+
+
 def _serialize_clip(
     clip: Clip,
     video_filename: Optional[str] = None,
@@ -282,7 +305,7 @@ def _serialize_clip(
         "rendered_conversion_mode": rendered_mode,
         "media_needs_rerender": media_needs_rerender,
         "status": clip.status,
-        "output_path": clip.output_path,
+        "output_path": _format_public_storage_path(clip.output_path, fallback_filename=clip.output_filename),
         "output_filename": clip.output_filename,
         "width": clip.width or 1080,
         "height": clip.height or 1920,
@@ -291,7 +314,7 @@ def _serialize_clip(
         "audio_codec": clip.audio_codec,
         "file_size_bytes": clip.file_size_bytes,
         "encoding_backend": clip.encoding_backend,
-        "error_message": clip.error_message,
+        "error_message": redact_host_paths(clip.error_message) if clip.error_message else None,
         "completed_at": clip.completed_at.isoformat() if clip.completed_at else None,
         "subtitle_enabled": clip.subtitle_enabled,
         "subtitle_style_preset": clip.subtitle_style_preset,
@@ -808,7 +831,8 @@ async def download_clip(
     if not resolved_path.exists():
         raise NotFoundError(f"Physical clip file '{resolved_path.name}' was not found on disk.")
 
-    download_filename = clip.output_filename or f"{clip.title.replace(' ', '_')}_{clip.id[:8]}.mp4"
+    raw_download_name = clip.output_filename or f"{sanitize_filename_slug(clip.title)}_{clip.id[:8]}.mp4"
+    download_filename = Path(raw_download_name.replace("\\", "/")).name
     if not download_filename.endswith(".mp4"):
         download_filename = f"{download_filename}.mp4"
 
@@ -971,16 +995,23 @@ async def delete_clip(
     if not clip:
         raise NotFoundError(f"Clip with id '{clip_id}' was not found.")
 
-    # Delete physical video file if present
+    # Delete physical video file only if strictly contained within STORAGE_DIR
     if clip.output_path:
+        storage_root = settings.STORAGE_DIR.resolve()
         file_path = Path(clip.output_path)
         if not file_path.is_absolute():
             file_path = settings.STORAGE_DIR.parent / clip.output_path
-        if file_path.exists():
-            try:
-                file_path.unlink()
-            except OSError:
-                pass
+        try:
+            resolved_path = file_path.resolve()
+            if resolved_path.is_relative_to(storage_root) and resolved_path.is_file():
+                resolved_path.unlink()
+        except OSError:
+            pass
+
+    try:
+        delete_ass_file(clip_id)
+    except Exception:
+        pass
 
     await db.delete(clip)
     await db.commit()
@@ -1022,7 +1053,7 @@ def _serialize_subtitle_track(track: SubtitleTrack) -> Dict[str, Any]:
         "is_enabled": track.is_enabled,
         "is_active": track.is_active,
         "language": track.language,
-        "ass_file_path": track.ass_file_path,
+        "ass_file_path": _format_public_storage_path(track.ass_file_path, fallback_filename=f"{track.clip_id}.ass"),
         "compile_status": track.compile_status,
         "custom_style_overrides": overrides,
         "event_count": len(events_data),

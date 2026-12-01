@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { HardDrive, Cpu, ShieldCheck, Sparkles } from "lucide-react";
 import { PageContainer } from "../../components/layout/PageContainer";
@@ -6,9 +6,30 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "../..
 import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../../components/ui/tabs";
 import { useBackendHealth } from "../../hooks/useBackendHealth";
+import { api } from "../../services/api";
 
 export const SettingsPage: React.FC = () => {
   const { health } = useBackendHealth();
+  const [defaultWhisperModel, setDefaultWhisperModel] = useState<string>("base");
+  const [cudaEnabled, setCudaEnabled] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.transcripts
+      .getModels(controller.signal)
+      .then((res) => {
+        if (res?.default_model) {
+          setDefaultWhisperModel(res.default_model);
+        }
+        if (typeof res?.cuda_available === "boolean") {
+          setCudaEnabled(res.cuda_available);
+        }
+      })
+      .catch(() => {
+        // Keep safe local defaults if backend is offline or stubbed in unit tests
+      });
+    return () => controller.abort();
+  }, []);
 
   return (
     <PageContainer
@@ -151,9 +172,11 @@ export const SettingsPage: React.FC = () => {
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
               <div className="p-3 rounded-lg bg-secondary/50 border border-border/60">
-                <p className="font-semibold text-foreground">Default Model: Faster-Whisper small (Float16)</p>
+                <p className="font-semibold text-foreground" data-testid="settings-default-whisper-model">
+                  Default Model: Faster-Whisper {defaultWhisperModel} ({(cudaEnabled ?? health?.cuda_available) ? "Float16 CUDA" : "Int8 CPU"})
+                </p>
                 <p className="text-muted-foreground mt-0.5">
-                  Optimized for 4GB VRAM ceiling. Consumes ~1.1GB VRAM during transcription.
+                  Optimized for the 4GB VRAM ceiling with Silero VAD filtering enabled and automatic CPU fallback.
                 </p>
               </div>
             </CardContent>

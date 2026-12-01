@@ -1,8 +1,8 @@
 # Authentication & Security Architecture
 
 **Project Name:** AI Video Clipper (Working Title: Clipsly)  
-**Document Version:** 0.1.0  
-**Status:** PLANNED (To be detailed in Phase 02 / implemented in Phase 04)  
+**Document Version:** 1.0.0  
+**Status:** IMPLEMENTED & VERIFIED (Phase 20 — Localhost Single-User Workstation Audit)  
 **Author:** Security Architect & Systems Engineer  
 
 ---
@@ -76,16 +76,22 @@ Because this is a personal desktop application operating on a secure local lapto
 
 ---
 
-## 4. Planned Sections for Phase 04 Specification
+### 3.7 Phase 20 Hardening Controls (`clips.py` & `middleware/security.py`)
+- **`LocalhostSecurityMiddleware`:** Rejects requests with non-loopback `Host` / client IP headers before routing.
+- **Public Path Privacy & Error Redaction on Clips:** `backend/app/api/v1/clips.py` formats `output_path` and `ass_file_path` as workspace-relative POSIX paths (or basename outside workspace) via `_format_public_storage_path`, strips host paths from persisted/returned `error_message` using `redact_host_paths`, and sanitizes download slugs via `sanitize_filename_slug`.
+- **Deletion Confinement:** `delete_clip` validates `resolved_path.is_relative_to(settings.STORAGE_DIR.resolve())` before removing rendered media or `.ass` subtitle files.
 
-During Phase 04, this document will be expanded to include:
-- Complete CORS middleware configuration for FastAPI.
-- File integrity hash checking (SHA-256) for uploaded and exported media.
-- Subprocess execution wrapper source implementation (`SafeSubprocessRunner`).
+---
+
+## 4. Verified Scope Boundaries & Remaining Limitations
+
+- **Single-User Local Desktop Model:** User accounts, passwords, and JWT authentication remain intentionally excluded (`127.0.0.1` loopback binding only).
+- **Development Default `DEBUG=True`:** FastAPI Swagger `/docs` and ReDoc endpoints remain accessible on localhost in default dev settings; set `DEBUG=False` for hardened headless execution.
+- **CORS Loopback Policy:** CORS restricts origins strictly to localhost/loopback dev origins while permitting standard methods and headers (`allow_methods=["*"]`, `allow_headers=["*"]`).
 
 ---
 
 ## 5. Current Status & Next Steps
 
-- **Status:** ACTIVE & VERIFIED (Phase 12 Ingestion Security Implemented).
-- **Immediate Dependency:** Phase 13 Audio Extraction & Media Metadata Pipeline.
+- **Status:** IMPLEMENTED & VERIFIED (Phase 20 Final Security Audit Complete).
+- **Verification Coverage:** Host path redaction, storage confinement on clip deletion, filename slug sanitization, shell-free subprocess execution, and localhost middleware verified in automated backend tests (`test_phase20_audit.py`).

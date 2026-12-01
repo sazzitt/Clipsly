@@ -119,7 +119,7 @@ export const HighlightEditDialog: React.FC<HighlightEditDialogProps> = ({
               <Input
                 id="start-sec"
                 type="number"
-                step="0.1"
+                step="any"
                 min="0"
                 value={startSeconds}
                 onChange={(e) => {
@@ -137,7 +137,7 @@ export const HighlightEditDialog: React.FC<HighlightEditDialogProps> = ({
               <Input
                 id="end-sec"
                 type="number"
-                step="0.1"
+                step="any"
                 min="0"
                 value={endSeconds}
                 onChange={(e) => {

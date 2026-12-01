@@ -476,7 +476,7 @@ export const GenerateClipModal: React.FC<GenerateClipModalProps> = ({
                 <Input
                   id="clip-start"
                   type="number"
-                  step="0.1"
+                  step="any"
                   min="0"
                   value={startSeconds}
                   onChange={(e) => setStartSeconds(parseFloat(e.target.value) || 0)}
@@ -494,7 +494,7 @@ export const GenerateClipModal: React.FC<GenerateClipModalProps> = ({
                 <Input
                   id="clip-end"
                   type="number"
-                  step="0.1"
+                  step="any"
                   min="0"
                   value={endSeconds}
                   onChange={(e) => setEndSeconds(parseFloat(e.target.value) || 0)}
