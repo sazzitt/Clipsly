@@ -691,5 +691,90 @@ export interface SubtitleEventsBatchUpdateRequest {
   replace_all?: boolean;
 }
 
+export type AutoClipDurationPreset = "15-30" | "30-60" | "60-90" | "all";
 
+export interface AiAutoClipRunRequest {
+  desired_clip_count?: number;
+  clip_duration_preset?: AutoClipDurationPreset | string;
+  min_duration_seconds?: number;
+  max_duration_seconds?: number;
+  min_highlight_score?: number;
+  conversion_mode?: ConversionMode;
+  subtitle_enabled?: boolean;
+  subtitle_preset?: string;
+  auto_generate_clips?: boolean;
+  force_cpu?: boolean;
+  force_redetect?: boolean;
+  force_retranscribe?: boolean;
+  model_name?: string;
+  language?: string;
+}
+
+export interface AiAutoClipItemPatchRequest {
+  is_selected?: boolean;
+  conversion_mode?: ConversionMode;
+  subtitle_preset?: string;
+}
+
+export interface AiAutoClipBatchActionRequest {
+  conversion_mode?: ConversionMode;
+  subtitle_enabled?: boolean;
+  subtitle_preset?: string;
+  force_cpu?: boolean;
+}
+
+export interface AiAutoClipItem {
+  id: string;
+  batch_id: string;
+  highlight_id?: string | null;
+  clip_id?: string | null;
+  rank: number;
+  is_selected: boolean;
+  conversion_mode: ConversionMode;
+  subtitle_preset: string;
+  status: string;
+  subtitle_status: string;
+  error_message?: string | null;
+  start_ms?: number | null;
+  end_ms?: number | null;
+  duration_ms?: number | null;
+  composite_score?: number | null;
+  hook_sentence?: string | null;
+  transcript_excerpt?: string | null;
+  explanation?: string | null;
+  category?: string | null;
+  clip?: Clip | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface AiAutoClipBatch {
+  id: string;
+  video_id: string;
+  processing_job_id?: string | null;
+  status: string;
+  current_stage: string;
+  progress_percent: number;
+  desired_clip_count: number;
+  clip_duration_preset: string;
+  min_highlight_score: number;
+  conversion_mode: ConversionMode;
+  subtitle_enabled: boolean;
+  subtitle_style_preset: string;
+  auto_generate_clips: boolean;
+  force_cpu: boolean;
+  transcription_model?: string | null;
+  language?: string | null;
+  total_candidates: number;
+  selected_count: number;
+  completed_clips_count: number;
+  failed_clips_count: number;
+  error_message?: string | null;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  items: AiAutoClipItem[];
+}
 

@@ -40,6 +40,10 @@ import {
   SubtitleEventSplitRequest,
   SubtitleEventsMergeRequest,
   SubtitleEventsBatchUpdateRequest,
+  AiAutoClipBatch,
+  AiAutoClipBatchActionRequest,
+  AiAutoClipItemPatchRequest,
+  AiAutoClipRunRequest,
   SystemHardwareTelemetry,
   SystemHealth,
   Transcript,
@@ -591,6 +595,78 @@ export const api = {
         `/exports/${encodeURIComponent(exportId)}?delete_file=${deleteFile}`,
         { method: "DELETE", signal }
       ),
+  },
+
+  aiClips: {
+    run: (videoId: string, payload?: AiAutoClipRunRequest, signal?: AbortSignal) =>
+      request<AiAutoClipBatch>(`/ai-clips/videos/${encodeURIComponent(videoId)}/run`, {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+        signal,
+      }),
+    listBatches: (videoId: string, signal?: AbortSignal) =>
+      request<AiAutoClipBatch[]>(`/ai-clips/videos/${encodeURIComponent(videoId)}/batches`, {
+        method: "GET",
+        signal,
+      }),
+    getBatch: (batchId: string, signal?: AbortSignal) =>
+      request<AiAutoClipBatch>(`/ai-clips/batches/${encodeURIComponent(batchId)}`, {
+        method: "GET",
+        signal,
+      }),
+    updateItem: (
+      batchId: string,
+      itemId: string,
+      payload: AiAutoClipItemPatchRequest,
+      signal?: AbortSignal
+    ) =>
+      request<AiAutoClipBatch>(
+        `/ai-clips/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(itemId)}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+          signal,
+        }
+      ),
+    generateSelected: (
+      batchId: string,
+      payload?: AiAutoClipBatchActionRequest,
+      signal?: AbortSignal
+    ) =>
+      request<AiAutoClipBatch>(`/ai-clips/batches/${encodeURIComponent(batchId)}/generate`, {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+        signal,
+      }),
+    retryBatch: (
+      batchId: string,
+      payload?: AiAutoClipBatchActionRequest,
+      signal?: AbortSignal
+    ) =>
+      request<AiAutoClipBatch>(`/ai-clips/batches/${encodeURIComponent(batchId)}/retry`, {
+        method: "POST",
+        body: JSON.stringify(payload || {}),
+        signal,
+      }),
+    regenerateItem: (
+      batchId: string,
+      itemId: string,
+      payload?: AiAutoClipBatchActionRequest,
+      signal?: AbortSignal
+    ) =>
+      request<AiAutoClipBatch>(
+        `/ai-clips/batches/${encodeURIComponent(batchId)}/items/${encodeURIComponent(itemId)}/regenerate`,
+        {
+          method: "POST",
+          body: JSON.stringify(payload || {}),
+          signal,
+        }
+      ),
+    cancelBatch: (batchId: string, signal?: AbortSignal) =>
+      request<AiAutoClipBatch>(`/ai-clips/batches/${encodeURIComponent(batchId)}/cancel`, {
+        method: "POST",
+        signal,
+      }),
   },
 };
 

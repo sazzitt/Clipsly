@@ -731,10 +731,13 @@ async def test_phase19_1_subtitle_resync_style_preservation_and_out_of_range_gua
         )
         clip_id = gen_res.json()["clip_id"]
         job_id = gen_res.json()["job_id"]
-        for _ in range(60):
+        gen_status = None
+        for _ in range(240):
             await asyncio.sleep(0.25)
-            if (await async_client.get(f"/api/v1/jobs/{job_id}")).json()["status"] in ("COMPLETED", "FAILED"):
+            gen_status = (await async_client.get(f"/api/v1/jobs/{job_id}")).json()["status"]
+            if gen_status in ("COMPLETED", "FAILED"):
                 break
+        assert gen_status == "COMPLETED"
 
         # Generate initial track, update style + custom override
         g1 = await async_client.post(f"/api/v1/clips/{clip_id}/subtitles/generate", json={"preset_name": "KARAOKE_AMBER"})
@@ -747,16 +750,21 @@ async def test_phase19_1_subtitle_resync_style_preservation_and_out_of_range_gua
         )
         assert st.status_code == 200
 
-        # Shrink clip boundaries & re-render in place (events NOT silently discarded)
+        # Wait briefly if worker cleanup yields one tick after DB commit, then shrink clip boundaries & re-render
+        await asyncio.sleep(0.05)
         rr = await async_client.post(
             f"/api/v1/clips/{clip_id}/render",
             json={"start_ms": 0, "end_ms": 5500, "force_cpu": True},
         )
+        assert rr.status_code == 202
         rr_job = rr.json()["job_id"]
-        for _ in range(60):
+        rr_status = None
+        for _ in range(240):
             await asyncio.sleep(0.25)
-            if (await async_client.get(f"/api/v1/jobs/{rr_job}")).json()["status"] in ("COMPLETED", "FAILED"):
+            rr_status = (await async_client.get(f"/api/v1/jobs/{rr_job}")).json()["status"]
+            if rr_status in ("COMPLETED", "FAILED"):
                 break
+        assert rr_status == "COMPLETED"
 
         # Existing event [7000..9500] still intact in DB, and burn-in is rejected with 409
         t_cur = (await async_client.get(f"/api/v1/clips/{clip_id}/subtitles")).json()

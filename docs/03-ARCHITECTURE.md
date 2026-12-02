@@ -492,3 +492,12 @@ FastAPI utilizes the modern `lifespan` context manager to orchestrate clean star
   - Studio video player with range-request streaming, responsive timeline, and clip metadata inspector.
   - 100% test pass rate across backend pytest (197 items) and frontend Vitest (135 tests).
 - **Current Phase:** **Phase 18 (Subtitle & Caption Engine)** — Phase 18.1 Architecture & Specification Finalized (docs/16 through 19).
+
+---
+
+## 14. AI Auto Clips & Long-Video Pipeline Architecture
+
+- **Batch Orchestrator (`backend/app/services/auto_clips/orchestrator.py`):** Coordinates sequential execution on the existing `JobQueueManager` worker (`AUTO_CLIP_BATCH`), reusing `extract_and_preprocess_audio`, `transcribe_audio_pipeline`, `detect_highlights_pipeline`, `execute_clip_generation`, and `create_subtitle_track_for_clip` while keeping GPU/VRAM usage strictly sequential on 4GB RTX 3050 hardware.
+- **Long-Video Streaming Transcription (`transcription.py`):** Audio exceeding 900s (up to 7200s / 2 hours) is sliced sequentially via streaming `wave` reads in `64K`-frame blocks into temporary `TEMP_DIR` WAV chunks (with 5s overlap), shifted deterministically into global timeline coordinates, deduplicated at chunk seams, and unlinked immediately after each chunk.
+- **Coherence & Deduplication Enhancements (`highlight_detection/`):** Candidate window generation pre-caches word timestamps (`O(N)`), prioritizes sentence/pause starts, and applies normalized trigram/token overlap suppression alongside temporal IoM NMS (`overlap_threshold=0.45`).
+- **Failure Isolation & Recovery:** `auto_clip_batches` + `auto_clip_batch_items` isolate per-candidate failures (`PARTIAL_COMPLETED`), preserve completed clips across cancellation/restart (`reconcile_interrupted_auto_clip_batches`), and support `/retry` without duplicating already completed clips.

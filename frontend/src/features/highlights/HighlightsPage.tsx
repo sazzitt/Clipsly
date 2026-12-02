@@ -23,6 +23,7 @@ import {
   HighlightDetectionPanel,
   HighlightEditDialog,
 } from "./components";
+import { AiAutoClipsPanel } from "../clips/components/AiAutoClipsPanel";
 import { GenerateClipModal } from "../clips/components/GenerateClipModal";
 
 export const HighlightsPage: React.FC = () => {
@@ -293,6 +294,13 @@ export const HighlightsPage: React.FC = () => {
       }
     >
       <div className="space-y-6">
+        <AiAutoClipsPanel
+          videoId={videoId}
+          hasAudio={Boolean(!video || (video.has_audio !== false && video.audio_codec !== "none"))}
+          durationSeconds={video?.duration_seconds}
+          onBatchCompleted={fetchData}
+        />
+
         {/* Detection Engine & Filter Panel */}
         <HighlightDetectionPanel
           videoId={videoId}

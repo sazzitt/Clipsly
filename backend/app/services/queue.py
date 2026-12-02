@@ -92,6 +92,9 @@ class JobQueueManager:
                             elif db_j.job_type == "SUBTITLE_BURN_IN":
                                 from backend.app.services.subtitles.burn_service import cancel_burn_in_by_job_id
                                 await cancel_burn_in_by_job_id(self._current_job_id, session)
+                            elif db_j.job_type == "AUTO_CLIP_BATCH":
+                                from backend.app.services.auto_clips.orchestrator import cancel_auto_clip_batch_by_job_id
+                                await cancel_auto_clip_batch_by_job_id(self._current_job_id, session)
                 except Exception as e:
                     logger.warning("Error cancelling active job during shutdown: %s", e)
 
@@ -181,6 +184,9 @@ class JobQueueManager:
                     return await cancel_clip_generation(job_id, db)
                 elif job.job_type == "SUBTITLE_BURN_IN":
                     return await cancel_burn_in_by_job_id(job_id, db)
+                elif job.job_type == "AUTO_CLIP_BATCH":
+                    from backend.app.services.auto_clips.orchestrator import cancel_auto_clip_batch_by_job_id
+                    return await cancel_auto_clip_batch_by_job_id(job_id, db)
                 else:
                     job.status = "CANCELLED"
                     job.current_step = "Cancelled by user"
@@ -198,6 +204,9 @@ class JobQueueManager:
             elif job.job_type == "CLIP_GENERATION":
                 from backend.app.services.clip_generation.generator import mark_queued_clip_cancelled
                 await mark_queued_clip_cancelled(job.video_id, db)
+            elif job.job_type == "AUTO_CLIP_BATCH":
+                from backend.app.services.auto_clips.orchestrator import cancel_auto_clip_batch_by_job_id
+                await cancel_auto_clip_batch_by_job_id(job_id, db)
 
             job.status = "CANCELLED"
             job.current_step = "Cancelled while queued"
@@ -347,12 +356,16 @@ async def reconcile_interrupted_startup_state(db: AsyncSession) -> Dict[str, int
             clip.output_filename = None
         recovered_clips += 1
 
+    from backend.app.services.auto_clips.orchestrator import reconcile_interrupted_auto_clip_batches
+
     await db.commit()
+    batch_recovery = await reconcile_interrupted_auto_clip_batches(db)
     return {
         "purged_temp_files": purged_temp_files,
         "interrupted_jobs": interrupted_jobs,
         "recovered_audio_assets": recovered_audio_assets,
         "recovered_clips": recovered_clips,
+        **batch_recovery,
     }
 
 

@@ -139,13 +139,19 @@ def _calculate_coherence_score(coh: Dict[str, Any]) -> Tuple[float, List[str], L
     if coh.get("starts_mid_clause"):
         score -= 25.0
         warnings.append("starts_on_conjunction")
+    elif coh.get("starts_with_ambiguous_pronoun"):
+        score -= 8.0
+        warnings.append("ambiguous_pronoun_opening")
 
     if coh.get("ends_incomplete"):
         score -= 25.0
         warnings.append("ends_abruptly_incomplete")
 
-    if coh.get("sentence_count", 0) >= 1 and coh.get("has_terminal_punct"):
+    if coh.get("sentence_count", 0) >= 2 and coh.get("ends_cleanly"):
         score += 10.0
+        reasons.append("self-contained multi-sentence narrative flow")
+    elif coh.get("sentence_count", 0) >= 1 and coh.get("has_terminal_punct"):
+        score += 5.0
         reasons.append("self-contained narrative flow")
 
     return max(0.0, min(100.0, score)), reasons, warnings

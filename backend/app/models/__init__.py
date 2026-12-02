@@ -10,6 +10,7 @@ from backend.app.models.subtitle_track import SubtitleTrack
 from backend.app.models.subtitle_event import SubtitleEvent
 from backend.app.models.export_job import ExportJob
 from backend.app.models.setting import ApplicationSetting
+from backend.app.models.auto_clip_batch import AutoClipBatch, AutoClipBatchItem
 
 __all__ = [
     "Base",
@@ -25,4 +26,6 @@ __all__ = [
     "SubtitleEvent",
     "ExportJob",
     "ApplicationSetting",
+    "AutoClipBatch",
+    "AutoClipBatchItem",
 ]

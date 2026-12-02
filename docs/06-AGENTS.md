@@ -398,3 +398,10 @@ If GPU VRAM is constrained ($< 600\text{MB}$ free) or if CUDA initialization fai
 
 - **Status:** **APPROVED & FINALIZED.**
 - **Immediate Next Step:** Conclude Phase 05 documentation report and await user approval before initiating Phase 06.
+
+---
+
+## 8. AI Auto Clips Pipeline Coordinator (`auto_clips/orchestrator.py`)
+
+- Executes end-to-end orchestration within a single sequential `JobQueueManager` slot (`AUTO_CLIP_BATCH`), guaranteeing audio extraction (`audio_extraction.py`), long-audio chunked Whisper inference (`transcription.py`), 4D highlight scoring (`highlight_detection/`), and FFmpeg clip rendering (`clip_generation/`) never compete for RTX 3050 VRAM.
+- On startup, `reconcile_interrupted_auto_clip_batches(db)` (called from `reconcile_interrupted_startup_state`) transitions orphaned active batches to `INTERRUPTED` and incomplete items to `FAILED` while preserving completed clips and compiled `.ass` files.

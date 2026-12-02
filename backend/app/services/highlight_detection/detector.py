@@ -222,9 +222,14 @@ async def detect_highlights_pipeline(
         await _check_cancelled(job_id, video_id)
         await _update_job_progress(job_id, 55.0, f"Scoring {len(candidate_windows)} candidate windows")
 
-        # Step 4: Score candidates
+        # Step 4: Score candidates with periodic cooperative cancellation checks for long transcripts
         scored_candidates: List[ScoredCandidate] = []
-        for window in candidate_windows:
+        total_windows = len(candidate_windows)
+        for idx, window in enumerate(candidate_windows):
+            if idx > 0 and idx % 250 == 0:
+                await _check_cancelled(job_id, video_id)
+                pct = 55.0 + min(19.0, (idx / total_windows) * 19.0)
+                await _update_job_progress(job_id, round(pct, 1), f"Scoring candidates ({idx}/{total_windows})")
             breakdown = score_candidate_window(window, config)
             scored_candidates.append(
                 ScoredCandidate(

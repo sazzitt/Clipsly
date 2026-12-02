@@ -108,3 +108,11 @@ Every feature follows a disciplined 5-stage lifecycle:
   - **Validation & Containment:** FFprobe verification on generated WAV ensuring exact codec, channel, and rate compliance; storage path traversal protection.
   - **Frontend UI:** Dedicated Audio Preprocessing card on Video Details page with stream selector, extract button, real-time progress bar with cancel action, and validated WAV specifications display.
 - **Next Phase:** Phase 15 (Faster-Whisper Speech-to-Text Pipeline) - *Awaiting explicit user approval before beginning*.
+
+---
+
+## 5. AI Auto Clips Primary Workflow Update
+
+- Primary UI workflow implemented in `frontend/src/features/clips/components/AiAutoClipsPanel.tsx` and mounted on `VideoDetailPage.tsx` (`?tab=auto-clips` primary CTA + tab) and `HighlightsPage.tsx`, with `UploadPage.tsx` routing post-upload directly to AI Auto Clips.
+- Manual timestamped clip creation remains accessible cleanly via secondary `"Manual Clip"` actions opening `GenerateClipModal.tsx`.
+- Backend schema revision upgraded to Alembic `095bc91dbeff` (`auto_clip_batches`, `auto_clip_batch_items`).

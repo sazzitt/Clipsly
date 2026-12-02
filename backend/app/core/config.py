@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     DEFAULT_WHISPER_LANGUAGE: str | None = None  # None = auto-detect
     ENABLE_WORD_TIMESTAMPS: bool = True
 
+    # Long-Audio Streaming Chunking (videos up to 2h / 7200s)
+    LONG_AUDIO_CHUNK_THRESHOLD_SECONDS: float = 900.0  # Chunk WAVs longer than 15 minutes
+    LONG_AUDIO_CHUNK_SECONDS: float = 900.0            # 15-minute sequential transcription windows
+    LONG_AUDIO_CHUNK_OVERLAP_SECONDS: float = 5.0      # 5s boundary overlap for seam deduplication
+
     # Silero VAD Settings (Section 8)
     VAD_ENABLED: bool = True
     VAD_THRESHOLD: float = 0.5

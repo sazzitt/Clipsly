@@ -74,79 +74,95 @@ def generate_candidate_windows(
     if custom_bucket not in duration_buckets:
         duration_buckets.append(custom_bucket)
 
-    candidates: List[CandidateWindow] = []
-    seen_ranges: Set[Tuple[int, int]] = set()
-
     num_segments = len(valid_segments)
+    seg_words_cache: List[List[Dict[str, Any]]] = [_extract_segment_words(s) for s in valid_segments]
 
-    # Iterate over every starting segment
-    for start_idx in range(num_segments):
-        start_seg = valid_segments[start_idx]
-        start_ms = int(round(start_seg.start_ms))
+    # Identify segments that begin at a natural sentence or pause boundary so windows
+    # do not cut into the middle of an ongoing sentence when punctuation/pauses exist.
+    sentence_starts: List[bool] = [True] * num_segments
+    for idx in range(1, num_segments):
+        prev_seg = valid_segments[idx - 1]
+        curr_seg = valid_segments[idx]
+        prev_text = (getattr(prev_seg, "text", "") or "").strip()
+        gap_ms = int(round(curr_seg.start_ms)) - int(round(prev_seg.end_ms))
+        sentence_starts[idx] = prev_text.endswith((".", "!", "?")) or gap_ms >= 650
 
-        # Check if words are available on start segment to refine starting speech boundary
-        start_words = _extract_segment_words(start_seg)
-        if start_words and len(start_words) > 0:
-            first_word_start = start_words[0].get("start_ms")
-            if first_word_start is not None and first_word_start >= start_ms:
-                start_ms = first_word_start
+    def _collect_windows(require_clean_start: bool) -> List[CandidateWindow]:
+        found: List[CandidateWindow] = []
+        seen_ranges: Set[Tuple[int, int]] = set()
+        max_bucket_limit = max(high for _, high in duration_buckets)
+        hard_stop_s = max(config.max_duration_seconds, max_bucket_limit) + 2.0
 
-        accumulated_text_parts: List[str] = []
-        accumulated_words: List[Dict[str, Any]] = []
-        accumulated_segments: List[Any] = []
+        for start_idx in range(num_segments):
+            if require_clean_start and not sentence_starts[start_idx]:
+                continue
 
-        # Expand window by accumulating forward segments
-        for curr_idx in range(start_idx, num_segments):
-            curr_seg = valid_segments[curr_idx]
-            accumulated_segments.append(curr_seg)
-            seg_text = curr_seg.text.strip()
-            if seg_text:
-                accumulated_text_parts.append(seg_text)
+            start_seg = valid_segments[start_idx]
+            start_ms = int(round(start_seg.start_ms))
+            start_words = seg_words_cache[start_idx]
+            if start_words:
+                first_word_start = start_words[0].get("start_ms")
+                if first_word_start is not None and first_word_start >= start_ms:
+                    start_ms = first_word_start
 
-            curr_words = _extract_segment_words(curr_seg)
-            accumulated_words.extend(curr_words)
+            accumulated_text_parts: List[str] = []
+            accumulated_words: List[Dict[str, Any]] = []
+            accumulated_segments: List[Any] = []
 
-            end_ms = int(round(curr_seg.end_ms))
-            if curr_words and len(curr_words) > 0:
-                last_word_end = curr_words[-1].get("end_ms")
-                if last_word_end is not None and last_word_end <= end_ms:
-                    end_ms = last_word_end
+            for curr_idx in range(start_idx, num_segments):
+                curr_seg = valid_segments[curr_idx]
+                accumulated_segments.append(curr_seg)
+                seg_text = curr_seg.text.strip()
+                if seg_text:
+                    accumulated_text_parts.append(seg_text)
 
-            duration_s = (end_ms - start_ms) / 1000.0
+                curr_words = seg_words_cache[curr_idx]
+                if curr_words:
+                    accumulated_words.extend(curr_words)
 
-            # Check if this window satisfies any target duration bucket
-            is_in_any_bucket = any(low <= duration_s <= high for low, high in duration_buckets)
-            
-            # Also check if it's within global bounds
-            if is_in_any_bucket and config.min_duration_seconds <= duration_s <= config.max_duration_seconds:
-                range_key = (start_ms, end_ms)
-                if range_key not in seen_ranges:
-                    seen_ranges.add(range_key)
-                    full_text = " ".join(accumulated_text_parts)
-                    window = CandidateWindow(
-                        start_ms=start_ms,
-                        end_ms=end_ms,
-                        duration_ms=end_ms - start_ms,
-                        start_segment_idx=start_idx,
-                        end_segment_idx=curr_idx,
-                        text=full_text,
-                        segments=list(accumulated_segments),
-                        words=list(accumulated_words),
-                    )
-                    
-                    is_valid, _ = validate_candidate_window(
-                        window,
-                        video_duration_seconds=video_duration_seconds,
-                        min_duration_ms=int(config.min_duration_seconds * 1000),
-                        max_duration_ms=int(config.max_duration_seconds * 1000),
-                    )
-                    if is_valid:
-                        candidates.append(window)
+                end_ms = int(round(curr_seg.end_ms))
+                if curr_words:
+                    last_word_end = curr_words[-1].get("end_ms")
+                    if last_word_end is not None and last_word_end <= end_ms:
+                        end_ms = last_word_end
 
-            # If current duration exceeds the absolute max of all buckets, stop expanding from this start
-            max_bucket_limit = max(high for _, high in duration_buckets)
-            if duration_s > max(config.max_duration_seconds, max_bucket_limit) + 2.0:
-                break
+                duration_s = (end_ms - start_ms) / 1000.0
+                is_in_any_bucket = any(low <= duration_s <= high for low, high in duration_buckets)
+
+                if is_in_any_bucket and config.min_duration_seconds <= duration_s <= config.max_duration_seconds:
+                    range_key = (start_ms, end_ms)
+                    if range_key not in seen_ranges:
+                        seen_ranges.add(range_key)
+                        full_text = " ".join(accumulated_text_parts)
+                        window = CandidateWindow(
+                            start_ms=start_ms,
+                            end_ms=end_ms,
+                            duration_ms=end_ms - start_ms,
+                            start_segment_idx=start_idx,
+                            end_segment_idx=curr_idx,
+                            text=full_text,
+                            segments=list(accumulated_segments),
+                            words=list(accumulated_words),
+                        )
+
+                        is_valid, _ = validate_candidate_window(
+                            window,
+                            video_duration_seconds=video_duration_seconds,
+                            min_duration_ms=int(config.min_duration_seconds * 1000),
+                            max_duration_ms=int(config.max_duration_seconds * 1000),
+                        )
+                        if is_valid:
+                            found.append(window)
+
+                if duration_s > hard_stop_s:
+                    break
+
+        return found
+
+    use_clean_starts = sum(1 for flag in sentence_starts if flag) >= max(2, num_segments // 10)
+    candidates = _collect_windows(require_clean_start=use_clean_starts)
+    if not candidates and use_clean_starts:
+        candidates = _collect_windows(require_clean_start=False)
 
     logger.debug(
         "Generated %d raw candidate windows across %d segments.",

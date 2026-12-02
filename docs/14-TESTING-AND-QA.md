@@ -844,3 +844,20 @@ Executed against live FastAPI + Vite dev servers in headless Microsoft Edge usin
 - **Status:** **PHASE 20 (INTEGRATIONS, TESTING, DEBUGGING & FINAL QA) COMPLETED & VERIFIED.**
 - **Release Verdict:** **READY WITH LIMITATIONS** — core local workstation workflow is verified end-to-end; known limitations are CPU `libx264` fallback on host NVIDIA Driver `596.49` (NVENC `13.0` vs FFmpeg `9.0.2` requiring `13.1`), unimplemented `AUTO_TRACK` speaker tracking / superseded `backend/scripts/diagnose.py`, and single-user loopback dev posture (`DEBUG=True` default).
 - **Stop Condition:** Halted prior to Phase 21.
+
+---
+
+## 21. AI Auto Clip Generation Workflow QA & Verification
+
+Replaces the manual-timestamp-only primary clip creation path with an automated end-to-end multi-clip workflow (`Upload -> Validate -> Extract Audio -> Transcribe Entire Video -> Detect Interesting Moments -> Rank Candidate Clips -> Generate Multiple Vertical Clips -> Sync Clip-Relative Subtitles -> Review/Edit -> Export Selected Clips`), retaining `"Manual Clip"` as a cleanly separated secondary option.
+
+### Verification Scope Executed
+
+| Gate | Command / Scope | Observed Result |
+| :--- | :--- | :--- |
+| Alembic Migration | `alembic -c backend/alembic.ini current` / `upgrade head` / `downgrade -1` / `upgrade head` | Verified revision `095bc91dbeff (head)` adding `auto_clip_batches` & `auto_clip_batch_items` cleanly with reversible downgrade/re-upgrade |
+| Backend App Import | `.venv\Scripts\python.exe -c "from backend.app.main import app; print('FastAPI app import OK')"` | `FastAPI app import OK` |
+| Backend Full Suite | `.venv\Scripts\pytest.exe -v` | **`317 passed`** in `350.41s (0:05:50)` (`test_ai_auto_clips.py` 7 tests covering candidate deduplication, empty transcript guard, 2-hour `7200s` chunked WAV/transcription continuity, real TTS chunked Whisper transcription, multi-clip FFprobe + pre-synced subtitles, failure isolation + retry without duplicate completed clips, and batch cancellation/restart recovery) |
+| Frontend Lint / Unit / Build | `npm run lint`, `npx vitest run`, `npm run build` | ESLint exit `0`; Vitest **`22 passed (22)` files / `183 passed (183)` tests** (`21.63s`, including `ai-auto-clips.test.tsx`); `tsc -b && vite build` **`1688 modules`** (`11.54s`) |
+| Live Real-Browser E2E | `verify_ai_auto_clips_e2e.py` (FastAPI `uvicorn` + Vite + headless Edge against `308.06s` 4-topic spoken MP4) | Exit `0`: upload `6.48s`; full 1-click AI Auto Clips batch `85.91s` (Faster-Whisper `base` CUDA `float16`, peak VRAM `1414/4096 MB`, `5` ranked candidates detected, top `3` vertical `1080x1920` clips auto-generated + pre-synced `BOLD` ASS subtitles); Studio opening showed 12 clip-relative subtitle events pre-loaded; `libass`/`libx264` burn-in export finished in `7.1s` (`1080x1920`, `5,455,494` bytes); `0` console errors, `0` page errors, `0` HTTP 5xx |
+| Workspace Cleanup Check | `Get-ChildItem storage\temp` & disposable E2E DB cleanup | Only `.gitkeep` present in `storage\temp`; disposable E2E video/clips/export deleted cleanly |

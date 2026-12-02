@@ -460,10 +460,21 @@ export const UploadPage: React.FC = () => {
                   type="button"
                   variant="default"
                   size="sm"
+                  onClick={() => navigate(`/video/${uploadedVideo.id}?tab=auto-clips`)}
+                  className="gap-2"
+                  data-testid="upload-complete-auto-clips-btn"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  AI Auto Clips
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
                   onClick={() => navigate(`/video/${uploadedVideo.id}`)}
                   className="gap-2"
                 >
-                  <Sparkles className="h-4 w-4" />
+                  <FileVideo className="h-4 w-4" />
                   Inspect Video Details
                 </Button>
                 <Button

@@ -22,6 +22,7 @@ export interface VideoPlayerProps {
   title?: string;
   className?: string;
   autoPlay?: boolean;
+  seekToSeconds?: { seconds: number; nonce: number } | null;
 }
 
 const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -43,10 +44,21 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   title,
   className,
   autoPlay = false,
+  seekToSeconds = null,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const hideControlsTimerRef = useRef<NodeJS.Timeout | null>(null);
+
+  useEffect(() => {
+    if (!seekToSeconds || !videoRef.current) return;
+    try {
+      videoRef.current.currentTime = Math.max(0, seekToSeconds.seconds);
+      setCurrentTime(Math.max(0, seekToSeconds.seconds));
+    } catch {
+      // Ignore if media element is not ready yet
+    }
+  }, [seekToSeconds]);
 
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);

@@ -1,12 +1,15 @@
 import asyncio
+from dataclasses import dataclass
 import gc
 import json
 import logging
 import math
 import os
 from pathlib import Path
+import re
 import time
 import uuid
+import wave
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -250,6 +253,16 @@ class WhisperModelManager:
     ) -> Any:
         """Instantiates Faster-Whisper WhisperModel (runs in worker thread)."""
         from faster_whisper import WhisperModel
+
+        snapshots_dir = Path(download_root) / f"models--Systran--faster-whisper-{model_name}" / "snapshots"
+        local_only = False
+        if snapshots_dir.is_dir():
+            for snap in snapshots_dir.iterdir():
+                model_bin = snap / "model.bin"
+                if model_bin.is_file() and model_bin.stat().st_size > 0:
+                    local_only = True
+                    break
+
         return WhisperModel(
             model_size_or_path=model_name,
             device=device,
@@ -257,6 +270,7 @@ class WhisperModelManager:
             download_root=download_root,
             cpu_threads=4,
             num_workers=1,
+            local_files_only=local_only,
         )
 
     async def unload_model(self, force: bool = False) -> bool:
@@ -289,6 +303,206 @@ class WhisperModelManager:
 model_manager = WhisperModelManager()
 
 
+@dataclass
+class _GlobalWord:
+    word: str
+    start: float
+    end: float
+    probability: Optional[float] = 1.0
+
+
+@dataclass
+class _GlobalSegment:
+    start: float
+    end: float
+    text: str
+    words: Optional[List[_GlobalWord]] = None
+    avg_logprob: Optional[float] = 0.0
+    no_speech_prob: Optional[float] = 0.0
+
+
+def plan_audio_chunks(
+    total_duration_s: float,
+    chunk_duration_s: float,
+    overlap_s: float,
+) -> List[Tuple[float, float]]:
+    """Splits a long duration into overlapping [start_s, end_s] transcription windows."""
+    if total_duration_s <= 0.0 or chunk_duration_s <= 0.0:
+        return [(0.0, max(0.0, total_duration_s))]
+    if total_duration_s <= chunk_duration_s:
+        return [(0.0, total_duration_s)]
+
+    clamped_overlap = max(0.0, min(overlap_s, chunk_duration_s * 0.25))
+    step = max(1.0, chunk_duration_s - clamped_overlap)
+    windows: List[Tuple[float, float]] = []
+    start = 0.0
+    while start < total_duration_s:
+        end = min(total_duration_s, start + chunk_duration_s)
+        if windows and (end - start) < max(10.0, clamped_overlap * 2.0):
+            prev_s, _ = windows[-1]
+            windows[-1] = (prev_s, total_duration_s)
+            break
+        windows.append((round(start, 3), round(end, 3)))
+        if end >= total_duration_s:
+            break
+        start += step
+    return windows
+
+
+def _extract_wav_chunk_sync(
+    src_wav: Path,
+    dst_wav: Path,
+    start_s: float,
+    end_s: float,
+) -> float:
+    """Streams a PCM WAV slice [start_s, end_s] directly to dst_wav without loading full audio in RAM."""
+    with wave.open(str(src_wav), "rb") as reader:
+        n_channels = reader.getnchannels()
+        sampwidth = reader.getsampwidth()
+        framerate = reader.getframerate()
+        total_frames = reader.getnframes()
+
+        start_frame = max(0, min(total_frames, int(round(start_s * framerate))))
+        end_frame = max(start_frame, min(total_frames, int(round(end_s * framerate))))
+        remaining = max(0, end_frame - start_frame)
+
+        reader.setpos(start_frame)
+        with wave.open(str(dst_wav), "wb") as writer:
+            writer.setnchannels(n_channels)
+            writer.setsampwidth(sampwidth)
+            writer.setframerate(framerate)
+            block_frames = 65536
+            frames_written = 0
+            while remaining > 0:
+                to_read = min(block_frames, remaining)
+                data = reader.readframes(to_read)
+                if not data:
+                    break
+                writer.writeframes(data)
+                frames_written += to_read
+                remaining -= to_read
+            return frames_written / float(framerate) if framerate > 0 else 0.0
+
+
+async def _extract_audio_chunk(
+    src_wav: Path,
+    dst_wav: Path,
+    start_s: float,
+    end_s: float,
+) -> float:
+    """Slices [start_s, end_s] to dst_wav using streaming WAV seek, falling back to FFmpeg if needed."""
+    try:
+        return await asyncio.to_thread(_extract_wav_chunk_sync, src_wav, dst_wav, start_s, end_s)
+    except (wave.Error, EOFError):
+        dur_s = max(0.1, end_s - start_s)
+        cmd = [
+            "ffmpeg", "-y", "-v", "error",
+            "-ss", f"{start_s:.3f}",
+            "-t", f"{dur_s:.3f}",
+            "-i", str(src_wav),
+            "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1",
+            str(dst_wav),
+        ]
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=120.0)
+        if proc.returncode != 0:
+            raise InvalidFileFormatError(
+                f"Failed extracting audio chunk [{start_s:.1f}s-{end_s:.1f}s]: "
+                f"{stderr.decode('utf-8', errors='replace').strip()}"
+            )
+        return dur_s
+
+
+def _shift_segment_to_global(seg: Any, offset_s: float) -> _GlobalSegment:
+    """Shifts a Faster-Whisper segment and its words by offset_s into global timeline seconds."""
+    shifted_words: Optional[List[_GlobalWord]] = None
+    raw_words = getattr(seg, "words", None)
+    if raw_words:
+        shifted_words = []
+        for w in raw_words:
+            w_s = float(getattr(w, "start", 0.0)) + offset_s
+            w_e = max(w_s + 0.001, float(getattr(w, "end", w_s)) + offset_s)
+            shifted_words.append(
+                _GlobalWord(
+                    word=str(getattr(w, "word", "")),
+                    start=w_s,
+                    end=w_e,
+                    probability=getattr(w, "probability", 1.0),
+                )
+            )
+    g_start = max(0.0, float(getattr(seg, "start", 0.0)) + offset_s)
+    g_end = max(g_start + 0.001, float(getattr(seg, "end", g_start)) + offset_s)
+    return _GlobalSegment(
+        start=g_start,
+        end=g_end,
+        text=str(getattr(seg, "text", "") or ""),
+        words=shifted_words,
+        avg_logprob=getattr(seg, "avg_logprob", 0.0),
+        no_speech_prob=getattr(seg, "no_speech_prob", 0.0),
+    )
+
+
+def _token_jaccard(text_a: str, text_b: str) -> float:
+    toks_a = set(re.findall(r"\b\w+(?:'\w+)?\b", (text_a or "").lower()))
+    toks_b = set(re.findall(r"\b\w+(?:'\w+)?\b", (text_b or "").lower()))
+    if not toks_a or not toks_b:
+        return 0.0
+    return len(toks_a & toks_b) / len(toks_a | toks_b)
+
+
+def merge_chunk_segments(
+    merged: List[_GlobalSegment],
+    chunk_segs: List[_GlobalSegment],
+    chunk_start_s: float,
+    overlap_s: float,
+) -> None:
+    """Merges chunk_segs (global timeline seconds) into merged while deduplicating seam overlaps."""
+    if not chunk_segs:
+        return
+    if not merged:
+        merged.extend(chunk_segs)
+        return
+
+    seam_midpoint_s = chunk_start_s + (overlap_s * 0.5)
+    for seg in chunk_segs:
+        if not seg.text.strip():
+            continue
+        prev_last = merged[-1]
+        seg_mid = (seg.start + seg.end) * 0.5
+
+        # Drop seam duplicate if covered by preceding chunk in overlap window
+        if seg.end <= prev_last.end + 0.15:
+            continue
+        if seg.start < prev_last.end and seg_mid <= seam_midpoint_s:
+            if _token_jaccard(seg.text, prev_last.text) >= 0.35 or prev_last.end - seg.start >= 0.5:
+                continue
+
+        # Enforce strictly non-overlapping monotonic boundaries across chunk seam
+        if seg.start < prev_last.end:
+            new_start = prev_last.end
+            if seg.words:
+                kept_words = [w for w in seg.words if w.end > new_start + 0.01]
+                for w in kept_words:
+                    if w.start < new_start:
+                        w.start = new_start
+                if not kept_words:
+                    continue
+                seg.words = kept_words
+                seg.text = "".join(w.word for w in kept_words).strip() or seg.text
+                seg.start = kept_words[0].start
+            else:
+                seg.start = new_start
+
+            if seg.end <= seg.start + 0.02 or not seg.text.strip():
+                continue
+
+        merged.append(seg)
+
+
 # ---------------------------------------------------------------------------
 # Core Pipeline: transcribe_audio_pipeline
 # ---------------------------------------------------------------------------
@@ -303,6 +517,9 @@ async def transcribe_audio_pipeline(
     vad_filter: Optional[bool] = None,
     word_timestamps: Optional[bool] = None,
     force_retranscribe: bool = False,
+    chunk_threshold_seconds: Optional[float] = None,
+    chunk_duration_seconds: Optional[float] = None,
+    chunk_overlap_seconds: Optional[float] = None,
 ) -> Transcript:
     """Executes the complete Faster-Whisper speech-to-text pipeline with Silero VAD.
 
@@ -434,31 +651,28 @@ async def transcribe_audio_pipeline(
         use_word_timestamps = word_timestamps if word_timestamps is not None else settings.ENABLE_WORD_TIMESTAMPS
         beam_size = settings.WHISPER_BEAM_SIZE
 
-        # 5. Run Transcription Generator in Background Thread
-        await _update_job_progress(current_job_id, 20.0, f"Transcribing audio with {target_model} ({actual_device})...")
-
-        # Run transcribe generator
-        segments_gen, info = await asyncio.to_thread(
-            model.transcribe,
-            audio=str(audio_path),
-            language=language or settings.DEFAULT_WHISPER_LANGUAGE,
-            beam_size=beam_size,
-            word_timestamps=use_word_timestamps,
-            vad_filter=use_vad,
-            vad_parameters=vad_params,
+        # 5. Execute Single-Pass or Streaming Chunked Long-Audio Transcription
+        expected_duration = float(audio_asset.duration_seconds or video.duration_seconds or 0.0)
+        eff_threshold = (
+            float(chunk_threshold_seconds)
+            if chunk_threshold_seconds is not None
+            else float(settings.LONG_AUDIO_CHUNK_THRESHOLD_SECONDS)
+        )
+        eff_chunk_dur = (
+            float(chunk_duration_seconds)
+            if chunk_duration_seconds is not None
+            else float(settings.LONG_AUDIO_CHUNK_SECONDS)
+        )
+        eff_overlap = (
+            float(chunk_overlap_seconds)
+            if chunk_overlap_seconds is not None
+            else float(settings.LONG_AUDIO_CHUNK_OVERLAP_SECONDS)
         )
 
-        detected_language = info.language or "en"
-        lang_prob = round(float(info.language_probability or 1.0), 4)
-        audio_duration = float(info.duration or audio_asset.duration_seconds or 0.0)
-
-        logger.info(
-            "Transcription started for %s: detected_lang=%s (prob=%.2f), duration=%.1fs, vad=%s",
-            audio_path.name, detected_language, lang_prob, audio_duration, use_vad
-        )
-
-        # 6. Consume Segments with Real-Time Progress and Cooperative Cancellation
-        raw_segments: List[Any] = []
+        raw_segments: List[_GlobalSegment] = []
+        detected_language = language or settings.DEFAULT_WHISPER_LANGUAGE or "en"
+        lang_prob = 1.0
+        audio_duration = expected_duration
         last_progress_time = time.time()
         last_progress_pct = 20.0
 
@@ -468,37 +682,139 @@ async def transcribe_audio_pipeline(
             except StopIteration:
                 return None, True
 
-        seg_iter = iter(segments_gen)
-        while True:
-            # Check cooperative cancellation at segment boundaries
-            if current_job_id in _cancelled_jobs:
-                logger.info("Cooperative cancellation triggered for job %s during segment iteration.", current_job_id)
-                return await _abort_cancelled(current_job_id, video_id)
+        async def _transcribe_file_window(
+            target_wav: Path,
+            offset_s: float,
+            total_dur_s: float,
+            explicit_lang: Optional[str],
+        ) -> Tuple[List[_GlobalSegment], str, float, float]:
+            nonlocal model, actual_device, actual_compute, last_progress_time, last_progress_pct
 
-            segment, is_done = await asyncio.to_thread(_get_next_segment, seg_iter)
-            if is_done:
-                break
-            if segment is None:
-                continue
+            async def _run_inference() -> Tuple[List[_GlobalSegment], str, float, float]:
+                nonlocal last_progress_time, last_progress_pct
+                segments_gen, info = await asyncio.to_thread(
+                    model.transcribe,
+                    audio=str(target_wav),
+                    language=explicit_lang,
+                    beam_size=beam_size,
+                    word_timestamps=use_word_timestamps,
+                    vad_filter=use_vad,
+                    vad_parameters=vad_params,
+                )
+                det_lang = getattr(info, "language", None) or explicit_lang or "en"
+                det_prob = round(float(getattr(info, "language_probability", None) or 1.0), 4)
+                chunk_info_dur = float(getattr(info, "duration", None) or 0.0)
+                window_segs: List[_GlobalSegment] = []
+                seg_iter = iter(segments_gen)
+                while True:
+                    if current_job_id in _cancelled_jobs:
+                        logger.info("Cooperative cancellation triggered for job %s during segment iteration.", current_job_id)
+                        await _abort_cancelled(current_job_id, video_id)
 
-            raw_segments.append(segment)
+                    segment, is_done = await asyncio.to_thread(_get_next_segment, seg_iter)
+                    if is_done:
+                        break
+                    if segment is None:
+                        continue
 
-            # Update progress based on processed audio timestamp
-            if audio_duration > 0:
-                current_audio_time = min(audio_duration, segment.end)
-                pct = 20.0 + (current_audio_time / audio_duration) * 70.0
-                pct = min(90.0, max(20.0, pct))
+                    g_seg = _shift_segment_to_global(segment, offset_s)
+                    window_segs.append(g_seg)
 
-                # Throttle database progress updates to once every 500ms
-                now = time.time()
-                if now - last_progress_time >= 0.5 and pct > last_progress_pct:
-                    last_progress_time = now
-                    last_progress_pct = pct
-                    await _update_job_progress(
-                        current_job_id,
-                        round(pct, 1),
-                        f"Transcribing: {current_audio_time:.0f}s / {audio_duration:.0f}s ({pct:.0f}%)...",
+                    if total_dur_s > 0:
+                        current_audio_time = min(total_dur_s, g_seg.end)
+                        pct = min(90.0, max(20.0, 20.0 + (current_audio_time / total_dur_s) * 70.0))
+                        now = time.time()
+                        if now - last_progress_time >= 0.5 and pct > last_progress_pct:
+                            last_progress_time = now
+                            last_progress_pct = pct
+                            await _update_job_progress(
+                                current_job_id,
+                                round(pct, 1),
+                                f"Transcribing: {current_audio_time:.0f}s / {total_dur_s:.0f}s ({pct:.0f}%)...",
+                            )
+                return window_segs, det_lang, det_prob, chunk_info_dur
+
+            try:
+                return await _run_inference()
+            except asyncio.CancelledError:
+                raise
+            except Exception as cuda_exc:
+                if actual_device == "cuda":
+                    logger.warning(
+                        "CUDA inference error at offset %.1fs (%s); falling back to CPU int8...",
+                        offset_s,
+                        cuda_exc,
                     )
+                    await model_manager.unload_model(force=True)
+                    model, actual_device, actual_compute = await model_manager.get_or_load_model(
+                        model_name=target_model,
+                        requested_device="cpu",
+                        requested_compute_type="int8",
+                    )
+                    return await _run_inference()
+                raise
+
+        if expected_duration > eff_threshold:
+            chunks = plan_audio_chunks(expected_duration, eff_chunk_dur, eff_overlap)
+            await _update_job_progress(
+                current_job_id,
+                20.0,
+                f"Transcribing long audio in {len(chunks)} sequential chunks ({target_model}/{actual_device})...",
+            )
+            logger.info(
+                "Long-audio chunked transcription for %s: duration=%.1fs, chunks=%d (chunk=%.0fs, overlap=%.1fs)",
+                audio_path.name, expected_duration, len(chunks), eff_chunk_dur, eff_overlap,
+            )
+
+            explicit_lang = language or settings.DEFAULT_WHISPER_LANGUAGE
+            for idx, (chunk_start_s, chunk_end_s) in enumerate(chunks):
+                if current_job_id in _cancelled_jobs:
+                    await _abort_cancelled(current_job_id, video_id)
+
+                chunk_pct = min(89.0, 20.0 + (idx / max(1, len(chunks))) * 70.0)
+                await _update_job_progress(
+                    current_job_id,
+                    round(chunk_pct, 1),
+                    f"Transcribing chunk {idx + 1}/{len(chunks)} ({chunk_start_s:.0f}s-{chunk_end_s:.0f}s)...",
+                )
+
+                chunk_wav = (settings.TEMP_DIR / f"temp_tx_chunk_{current_job_id or uuid.uuid4().hex}_{idx}.wav").resolve()
+                try:
+                    await _extract_audio_chunk(audio_path, chunk_wav, chunk_start_s, chunk_end_s)
+                    chunk_segs, chunk_lang, chunk_prob, _ = await _transcribe_file_window(
+                        target_wav=chunk_wav,
+                        offset_s=chunk_start_s,
+                        total_dur_s=expected_duration,
+                        explicit_lang=explicit_lang,
+                    )
+                    if idx == 0:
+                        detected_language = chunk_lang
+                        lang_prob = chunk_prob
+                        if explicit_lang is None and chunk_segs:
+                            explicit_lang = chunk_lang
+                    merge_chunk_segments(raw_segments, chunk_segs, chunk_start_s, eff_overlap)
+                finally:
+                    if chunk_wav.exists():
+                        try:
+                            chunk_wav.unlink()
+                        except OSError:
+                            pass
+            gc.collect()
+        else:
+            await _update_job_progress(current_job_id, 20.0, f"Transcribing audio with {target_model} ({actual_device})...")
+            raw_segments, detected_language, lang_prob, info_dur = await _transcribe_file_window(
+                target_wav=audio_path,
+                offset_s=0.0,
+                total_dur_s=expected_duration,
+                explicit_lang=language or settings.DEFAULT_WHISPER_LANGUAGE,
+            )
+            if info_dur > 0:
+                audio_duration = info_dur
+
+        logger.info(
+            "Transcription inference finished for %s: lang=%s (prob=%.2f), duration=%.1fs, segs=%d, vad=%s",
+            audio_path.name, detected_language, lang_prob, audio_duration, len(raw_segments), use_vad
+        )
 
         # Check cancellation before persisting
         if current_job_id in _cancelled_jobs:

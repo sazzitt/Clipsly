@@ -234,7 +234,7 @@ async def extract_and_preprocess_audio(
     stream_index: Optional[int] = None,
     job_id: Optional[str] = None,
     force_reextract: bool = False,
-    timeout_seconds: float = 600.0,
+    timeout_seconds: Optional[float] = None,
 ) -> AudioAsset:
     """Executes the complete FFmpeg audio extraction and preprocessing pipeline for a video.
 
@@ -393,6 +393,11 @@ async def extract_and_preprocess_audio(
         # 8. Real-time machine-readable progress tracking
         last_progress_update = time.time()
         total_duration = max(0.1, video.duration_seconds)
+        effective_timeout = (
+            float(timeout_seconds)
+            if timeout_seconds is not None
+            else max(600.0, min(3600.0, float(video.duration_seconds or 0.0) * 0.5 + 300.0))
+        )
 
         async def read_progress():
             nonlocal last_progress_update
@@ -430,7 +435,7 @@ async def extract_and_preprocess_audio(
         stderr_task = asyncio.create_task(read_stderr())
 
         try:
-            await asyncio.wait_for(asyncio.gather(progress_task, stderr_task), timeout=timeout_seconds)
+            await asyncio.wait_for(asyncio.gather(progress_task, stderr_task), timeout=effective_timeout)
             await proc.wait()
             stderr_data = stderr_task.result()
         except asyncio.TimeoutError:
@@ -439,7 +444,7 @@ async def extract_and_preprocess_audio(
                 await proc.wait()
             except Exception:
                 pass
-            raise InvalidFileFormatError(f"FFmpeg audio extraction timed out after {timeout_seconds:.0f} seconds.")
+            raise InvalidFileFormatError(f"FFmpeg audio extraction timed out after {effective_timeout:.0f} seconds.")
 
         if proc.returncode != 0:
             err_details = stderr_data.decode("utf-8", errors="replace").strip()

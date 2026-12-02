@@ -673,3 +673,11 @@ To ensure no unapproved assumptions are made, the following architectural option
    - *Option A:* SQLAlchemy 2.0 with AsyncSession + Alembic migrations.
    - *Option B:* SQLModel (combines Pydantic and SQLAlchemy for seamless FastAPI schema integration).
    - *Status:* SQLModel proposed for clean schema sharing; to be evaluated in Phase 03.
+
+---
+
+## 32. AI Auto Clips Product Correction (Post-Phase 20)
+
+- **Primary Clipping Workflow:** "AI Auto Clips" is now the primary workflow entry point (`Upload Complete` -> `AI Auto Clips`, `VideoDetailPage` CTA & tab, `HighlightsPage`), automating audio extraction, full-video transcription (including streaming 15-minute WAV chunks with 5-second overlap for long videos up to 2 hours / 7200s), 4D highlight scoring & near-duplicate suppression, multi-clip 9:16 rendering, and synced `.ass`/karaoke subtitle generation with zero required manual timestamps.
+- **Secondary Manual Override:** Single-range timestamped clipping remains accessible as `"Manual Clip"` cleanly separated from the AI workflow.
+- **Honest AI Scope:** Highlight candidate ranking uses the deterministic 4-dimensional heuristic scoring engine (Hook 30%, Coherence 30%, Density 25%, Sentiment 15%) rather than an embedded local LLM.

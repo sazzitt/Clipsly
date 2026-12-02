@@ -674,3 +674,12 @@ CREATE INDEX idx_audio_assets_status ON audio_assets(status);
   - Proposes `subtitle_presets` declarative configuration table.
   - See `docs/19-SUBTITLE-API-CONTRACTS.md` for full schema specifications and indices.
 - **Next Step:** Proceed to **Phase 18.2 (Subtitle Engine Implementation)** upon user approval.
+
+---
+
+## 12. AI Auto Clips Batch Entities (Migration `095bc91dbeff`)
+
+Implemented in Alembic revision `095bc91dbeff_add_auto_clip_batches_tables.py` (`backend/app/models/auto_clip_batch.py`):
+
+- **`auto_clip_batches`:** Tracks end-to-end automated analysis and multi-clip generation configuration (`desired_clip_count`, `clip_duration_preset`, `min_highlight_score`, `conversion_mode`, `subtitle_enabled`, `subtitle_style_preset`, `auto_generate_clips`), lifecycle status (`QUEUED`, `ANALYZING`, `TRANSCRIBING`, `DETECTING`, `CANDIDATES_READY`, `GENERATING`, `COMPLETED`, `PARTIAL_COMPLETED`, `FAILED`, `CANCELLED`, `INTERRUPTED`), `progress_percent`, linked `processing_job_id`, and item counters.
+- **`auto_clip_batch_items`:** Tracks per-candidate `rank`, selection toggle (`is_selected`), per-clip framing/subtitle preset overrides, FK links to `highlights` and generated `clips`, `status` (`PENDING`, `SELECTED`, `GENERATING`, `SUBTITLING`, `COMPLETED`, `FAILED`, `CANCELLED`), `subtitle_status` (`PENDING`, `GENERATED`, `SKIPPED`, `FAILED`), and isolated error messages.

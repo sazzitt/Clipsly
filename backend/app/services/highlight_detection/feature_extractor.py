@@ -28,6 +28,11 @@ IMPERATIVE_VERBS = re.compile(r"^(stop|listen|look|remember|think|avoid|watch|ne
 
 DANGLING_CONJUNCTIONS = re.compile(r"^(and|but|so|because|or|then|like|which means|so that)\b", re.IGNORECASE)
 
+AMBIGUOUS_PRONOUN_START = re.compile(
+    r"^(it|this|that|they|he|she|these|those)\s+(is|was|are|were|did|made|had|has|would|could|means)\b",
+    re.IGNORECASE,
+)
+
 TRAILING_INCOMPLETE = re.compile(r"\b(and|or|but|with|at|for|to|of|the|a|an|in|on|because|so|that)$", re.IGNORECASE)
 
 FILLER_WORDS: Set[str] = {
@@ -141,6 +146,7 @@ def _analyze_coherence(
 ) -> Dict[str, Any]:
     """Evaluates completeness, start/end boundaries, and grammatical independence."""
     starts_mid_clause = bool(DANGLING_CONJUNCTIONS.search(opening_sentence.strip()))
+    starts_with_ambiguous_pronoun = bool(AMBIGUOUS_PRONOUN_START.search(opening_sentence.strip()))
     
     clean_end = full_text.strip()
     ends_cleanly = clean_end.endswith((".", "!", "?"))
@@ -151,6 +157,7 @@ def _analyze_coherence(
     
     return {
         "starts_mid_clause": starts_mid_clause,
+        "starts_with_ambiguous_pronoun": starts_with_ambiguous_pronoun,
         "ends_cleanly": ends_cleanly,
         "ends_incomplete": ends_incomplete,
         "sentence_count": sentence_count,

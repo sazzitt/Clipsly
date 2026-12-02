@@ -955,3 +955,16 @@ export interface Clip {
   - Unimplemented feature endpoints return honest 501 Not Implemented responses detailing the activation phase.
   - End-to-end API test suite passing in `backend/tests/test_api_v1_endpoints.py` and `backend/tests/test_error_handling.py`.
 - **Immediate Next Step:** Proceed to **Phase 09 (Media Pipeline & Chunked Ingestion Architecture)** upon user approval.
+
+---
+
+## 16. Module I: AI Auto Clips Workflow (`/api/v1/ai-clips`)
+
+- `POST /api/v1/ai-clips/videos/{video_id}/run` -> `202 Accepted`: Validates video duration/audio presence and queues sequential full-video analysis + optional multi-clip generation (`auto_generate_clips` default `true`; `false` stops at `CANDIDATES_READY`).
+- `GET /api/v1/ai-clips/videos/{video_id}/batches` -> `200 OK`: Lists AI Auto Clips batch runs for a video ordered newest first.
+- `GET /api/v1/ai-clips/batches/{batch_id}` -> `200 OK`: Returns live batch progress, current stage, counters, and ranked candidate items with joined highlight and clip metadata.
+- `PATCH /api/v1/ai-clips/batches/{batch_id}/items/{item_id}` -> `200 OK`: Updates candidate selection (`is_selected`), `conversion_mode`, or `subtitle_preset`.
+- `POST /api/v1/ai-clips/batches/{batch_id}/generate` -> `202 Accepted`: Generates vertical MP4s + subtitles for selected non-completed candidates.
+- `POST /api/v1/ai-clips/batches/{batch_id}/retry` -> `202 Accepted`: Retries failed/cancelled/pending selected candidates without duplicating completed clips.
+- `POST /api/v1/ai-clips/batches/{batch_id}/items/{item_id}/regenerate` -> `202 Accepted`: Regenerates a single candidate clip in place.
+- `POST /api/v1/ai-clips/batches/{batch_id}/cancel` -> `200 OK`: Cooperatively cancels active FFmpeg/Whisper/highlight child tasks and remaining pending batch items while preserving completed clips.

@@ -304,7 +304,7 @@ describe("Phase 11: Project Management System", () => {
       expect(await screen.findByText("Metadata probe complete")).toBeInTheDocument();
 
       // Click Clips tab
-      const clipsTab = screen.getByRole("button", { name: /Clips/i });
+      const clipsTab = screen.getByRole("button", { name: /^Clips\s*\(/i });
       fireEvent.click(clipsTab);
       expect(await screen.findByText("The Future of AI Hardware")).toBeInTheDocument();
     });

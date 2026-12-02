@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
+import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Video as VideoIcon,
   ArrowLeft,
@@ -33,12 +33,13 @@ import { VideoPlayer } from "./components/VideoPlayer";
 import { TranscriptionPanel, TranscriptViewer } from "../transcripts/components";
 import { HighlightCard, HighlightDetectionPanel, HighlightEditDialog } from "../highlights/components";
 import { GenerateClipModal } from "../clips/components/GenerateClipModal";
+import { AiAutoClipsPanel } from "../clips/components/AiAutoClipsPanel";
 import { useToast } from "../../hooks/useToast";
 import { api, ClipslyApiError } from "../../services/api";
 import { Video, ProcessingJob, Transcript, Highlight, Clip, HighlightDetectionRequest } from "../../types/api";
 import { DeleteConfirmationDialog, EntityStatusBadge } from "../../components/management";
 
-type ActiveTab = "overview" | "history" | "transcript" | "highlights" | "clips";
+type ActiveTab = "overview" | "auto-clips" | "history" | "transcript" | "highlights" | "clips";
 
 function formatBytes(bytes: number): string {
   if (bytes <= 0) return "0 B";
@@ -65,9 +66,14 @@ function formatBitrate(bps: number | null | undefined): string {
 export const VideoDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const toast = useToast();
 
-  const [activeTab, setActiveTab] = useState<ActiveTab>("overview");
+  const initialTabParam = searchParams.get("tab");
+  const [activeTab, setActiveTab] = useState<ActiveTab>(
+    initialTabParam === "auto-clips" ? "auto-clips" : "overview"
+  );
+  const [previewSeek, setPreviewSeek] = useState<{ seconds: number; nonce: number } | null>(null);
   const [video, setVideo] = useState<Video | null>(null);
   const [jobs, setJobs] = useState<ProcessingJob[]>([]);
   const [transcript, setTranscript] = useState<Transcript | null>(null);
@@ -537,7 +543,26 @@ export const VideoDetailPage: React.FC = () => {
       title={video.original_filename || video.filename}
       description={`Source Video UUID: ${video.id}`}
       action={
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            size="sm"
+            onClick={() => setActiveTab("auto-clips")}
+            className="h-8 text-xs gap-1.5 bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
+            data-testid="primary-ai-auto-clips-btn"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>AI Auto Clips</span>
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setShowManualClipModal(true)}
+            className="h-8 text-xs gap-1.5"
+            data-testid="header-manual-clip-btn"
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            <span>Manual Clip</span>
+          </Button>
           <Button asChild variant="outline" size="sm" className="h-8 text-xs gap-1.5">
             <Link to="/videos">
               <ArrowLeft className="h-3.5 w-3.5" />
@@ -577,6 +602,17 @@ export const VideoDetailPage: React.FC = () => {
         >
           <VideoIcon className="h-3.5 w-3.5" />
           <span>Technical Stream</span>
+        </Button>
+
+        <Button
+          variant={activeTab === "auto-clips" ? "default" : "ghost"}
+          size="sm"
+          onClick={() => setActiveTab("auto-clips")}
+          className="gap-1.5 h-8 text-xs font-semibold"
+          data-testid="tab-ai-auto-clips"
+        >
+          <Sparkles className="h-3.5 w-3.5 text-primary" />
+          <span>AI Auto Clips</span>
         </Button>
 
         <Button
@@ -629,6 +665,7 @@ export const VideoDetailPage: React.FC = () => {
               <VideoPlayer
                 videoId={video.id}
                 title={video.original_filename || video.filename}
+                seekToSeconds={previewSeek}
                 className="w-full max-h-[520px]"
               />
             ) : (
@@ -641,6 +678,39 @@ export const VideoDetailPage: React.FC = () => {
               </div>
             )}
           </section>
+
+          {/* Primary AI Auto Clips Launch Banner */}
+          <div className="rounded-xl border border-primary/35 bg-gradient-to-r from-primary/10 via-card to-card p-4 flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <Sparkles className="h-4 w-4 text-primary" />
+                <h3 className="text-sm font-bold text-foreground">AI Auto Clips Workflow</h3>
+              </div>
+              <p className="text-xs text-muted-foreground max-w-2xl">
+                Let Clipsly transcribe, detect compelling moments, and automatically generate captioned 9:16 clips without manual timestamps.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => setActiveTab("auto-clips")}
+                className="h-8 text-xs gap-1.5 font-semibold"
+                data-testid="overview-ai-auto-clips-btn"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                Open AI Auto Clips
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowManualClipModal(true)}
+                className="h-8 text-xs gap-1.5"
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                Manual Clip
+              </Button>
+            </div>
+          </div>
 
           {/* Section E: Metadata Extraction Status & Sync Bar */}
           <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border border-border bg-card/60">
@@ -1080,6 +1150,44 @@ export const VideoDetailPage: React.FC = () => {
         </div>
       )}
 
+      {/* Tab 1.5: Primary AI Auto Clips Workflow */}
+      {activeTab === "auto-clips" && (
+        <div className="space-y-4 pt-2">
+          {previewSeek && video.file_exists && (
+            <div className="space-y-2 rounded-xl border border-border bg-card/60 p-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-mono text-muted-foreground">
+                  Candidate Preview at {formatDuration(previewSeek.seconds)}
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 text-xs"
+                  onClick={() => setPreviewSeek(null)}
+                >
+                  Close Preview
+                </Button>
+              </div>
+              <VideoPlayer
+                videoId={video.id}
+                title={video.original_filename || video.filename}
+                seekToSeconds={previewSeek}
+                className="w-full max-h-[340px]"
+              />
+            </div>
+          )}
+
+          <AiAutoClipsPanel
+            videoId={video.id}
+            hasAudio={video.has_audio !== false && Boolean(video.audio_codec)}
+            durationSeconds={video.duration_seconds}
+            onPreviewTime={(sec) => setPreviewSeek({ seconds: sec, nonce: Date.now() })}
+            onBatchCompleted={() => loadVideoDetails(true)}
+            onOpenManualClip={() => setShowManualClipModal(true)}
+          />
+        </div>
+      )}
+
       {/* Tab 2: Processing History */}
       {activeTab === "history" && (
         <div className="space-y-4 pt-2">
@@ -1260,21 +1368,34 @@ export const VideoDetailPage: React.FC = () => {
       {/* Tab 5: Clips */}
       {activeTab === "clips" && (
         <div className="pt-2 space-y-4">
-          <div className="flex items-center justify-between pb-2 border-b border-border/50">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-border/50">
             <div>
               <h3 className="text-sm font-semibold text-foreground">Vertical 9:16 Clips</h3>
               <p className="text-xs text-muted-foreground">
                 Configured and rendered short-form video assets sliced from this media.
               </p>
             </div>
-            <Button
-              size="sm"
-              onClick={() => setShowManualClipModal(true)}
-              className="gap-1.5 text-xs bg-primary text-primary-foreground hover:bg-primary/90"
-            >
-              <Scissors className="h-3.5 w-3.5" />
-              <span>New 9:16 Clip</span>
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                onClick={() => setActiveTab("auto-clips")}
+                className="gap-1.5 text-xs bg-primary text-primary-foreground hover:bg-primary/90"
+                data-testid="clips-tab-auto-clips-btn"
+              >
+                <Sparkles className="h-3.5 w-3.5" />
+                <span>AI Auto Clips</span>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setShowManualClipModal(true)}
+                className="gap-1.5 text-xs"
+                data-testid="clips-tab-manual-clip-btn"
+              >
+                <Scissors className="h-3.5 w-3.5" />
+                <span>Manual Clip</span>
+              </Button>
+            </div>
           </div>
 
           {clips.length === 0 ? (
@@ -1282,17 +1403,27 @@ export const VideoDetailPage: React.FC = () => {
               <Film className="h-6 w-6 text-muted-foreground mx-auto" />
               <h3 className="text-sm font-semibold text-foreground">No Saved Clips</h3>
               <p className="text-xs text-muted-foreground max-w-md mx-auto">
-                No short-form vertical clips have been created from this video yet. Accept a detected highlight or click "New 9:16 Clip" above to generate one.
+                No short-form vertical clips have been created from this video yet. Run AI Auto Clips to detect moments automatically or create a Manual Clip.
               </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setShowManualClipModal(true)}
-                className="gap-1.5 text-xs mt-1"
-              >
-                <Scissors className="h-3.5 w-3.5" />
-                <span>Create First Clip</span>
-              </Button>
+              <div className="flex items-center justify-center gap-2 mt-1">
+                <Button
+                  size="sm"
+                  onClick={() => setActiveTab("auto-clips")}
+                  className="gap-1.5 text-xs"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>AI Auto Clips</span>
+                </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowManualClipModal(true)}
+                  className="gap-1.5 text-xs"
+                >
+                  <Scissors className="h-3.5 w-3.5" />
+                  <span>Manual Clip</span>
+                </Button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
