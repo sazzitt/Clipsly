@@ -43,9 +43,11 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     else:
         logger.error("Database connection failed during startup initialization.")
 
-    # Start sequential background job queue worker (ADR-001)
+    # Start sequential background job queue worker (ADR-001) & local publishing scheduler
+    from backend.app.services.publishing.scheduler_service import publish_scheduler
     from backend.app.services.queue import job_queue
     await job_queue.start()
+    publish_scheduler.start()
 
     logger.info("Application ready and listening on http://%s:%d", settings.HOST, settings.PORT)
 
@@ -53,8 +55,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Shutdown sequence
     logger.info("Shutting down %s application cleanly...", settings.APP_NAME)
+    from backend.app.services.publishing.scheduler_service import publish_scheduler
     from backend.app.services.queue import job_queue
     from backend.app.services.transcription import model_manager
+    await publish_scheduler.stop()
     await job_queue.stop()
     await model_manager.unload_model(force=True)
     await engine.dispose()

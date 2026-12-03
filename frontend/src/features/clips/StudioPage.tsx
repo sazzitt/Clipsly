@@ -785,6 +785,12 @@ export const StudioPage: React.FC = () => {
           {clip && clip.status === "COMPLETED" && (
             <>
               <Button asChild variant="outline" size="sm" className="gap-1.5 h-8 text-xs">
+                <Link to={`/publishing?clipId=${encodeURIComponent(clip.id)}`} onClick={confirmLeaveIfUnsaved}>
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>Publish &amp; Rights</span>
+                </Link>
+              </Button>
+              <Button asChild variant="outline" size="sm" className="gap-1.5 h-8 text-xs">
                 <a href={assUrl} download={`subtitles_${clip.id.slice(0, 8)}.ass`}>
                   <Download className="h-3.5 w-3.5 text-primary" />
                   <span>Export ASS</span>

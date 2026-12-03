@@ -12,6 +12,7 @@ import { HighlightsPage } from "../features/highlights/HighlightsPage";
 import { ClipsLibraryPage } from "../features/clips/ClipsLibraryPage";
 import { StudioPage } from "../features/clips/StudioPage";
 import { ExportsPage } from "../features/exports/ExportsPage";
+import { PublishingPage } from "../features/publishing/PublishingPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { StoragePage } from "../features/settings/StoragePage";
 import { ComponentShowcasePage } from "../features/showcase/ComponentShowcasePage";
@@ -61,6 +62,10 @@ export const router = createBrowserRouter([
       {
         path: "exports",
         element: <ExportsPage />,
+      },
+      {
+        path: "publishing",
+        element: <PublishingPage />,
       },
       {
         path: "settings",

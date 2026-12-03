@@ -405,3 +405,10 @@ If GPU VRAM is constrained ($< 600\text{MB}$ free) or if CUDA initialization fai
 
 - Executes end-to-end orchestration within a single sequential `JobQueueManager` slot (`AUTO_CLIP_BATCH`), guaranteeing audio extraction (`audio_extraction.py`), long-audio chunked Whisper inference (`transcription.py`), 4D highlight scoring (`highlight_detection/`), and FFmpeg clip rendering (`clip_generation/`) never compete for RTX 3050 VRAM.
 - On startup, `reconcile_interrupted_auto_clip_batches(db)` (called from `reconcile_interrupted_startup_state`) transitions orphaned active batches to `INTERRUPTED` and incomplete items to `FAILED` while preserving completed clips and compiled `.ass` files.
+
+---
+
+## 9. V1.2 Publishing Agent & Local Scheduler (`services/publishing/`)
+
+- `PublishSchedulerService` (`scheduler_service.py`) starts in FastAPI `lifespan` and polls SQLite periodically for due `SCHEDULED` publishing jobs, verifying `ClipRightsReview.review_status == 'RIGHTS_CONFIRMED'` before executing YouTube/Instagram uploads sequentially/independently.
+- On startup, `reconcile_interrupted_publish_jobs(db)` (invoked via `reconcile_interrupted_startup_state`) marks interrupted `UPLOADING` platform targets `FAILED` and purges any lingering `temp_media_token` values without altering already-`PUBLISHED` sibling platform results.

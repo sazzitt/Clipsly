@@ -11,6 +11,13 @@ from backend.app.models.subtitle_event import SubtitleEvent
 from backend.app.models.export_job import ExportJob
 from backend.app.models.setting import ApplicationSetting
 from backend.app.models.auto_clip_batch import AutoClipBatch, AutoClipBatchItem
+from backend.app.models.publishing import (
+    ClipRightsReview,
+    OAuthStateToken,
+    PublishJob,
+    PublishPlatformTarget,
+    SocialAccount,
+)
 
 __all__ = [
     "Base",
@@ -28,4 +35,9 @@ __all__ = [
     "ApplicationSetting",
     "AutoClipBatch",
     "AutoClipBatchItem",
+    "SocialAccount",
+    "OAuthStateToken",
+    "ClipRightsReview",
+    "PublishJob",
+    "PublishPlatformTarget",
 ]

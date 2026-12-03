@@ -95,3 +95,13 @@ Because this is a personal desktop application operating on a secure local lapto
 
 - **Status:** IMPLEMENTED & VERIFIED (Phase 20 Final Security Audit Complete).
 - **Verification Coverage:** Host path redaction, storage confinement on clip deletion, filename slug sanitization, shell-free subprocess execution, and localhost middleware verified in automated backend tests (`test_phase20_audit.py`).
+
+---
+
+## 6. V1.2 Social OAuth Token & Publishing Security (`services/publishing/token_crypto.py`)
+
+- **No Password Storage:** External social connections rely strictly on official OAuth 2.0 authorization code + PKCE (`oauth_state_tokens` CSRF state validated single-use with 15-minute expiry). Account passwords and browser automation are prohibited.
+- **Authenticated Encryption at Rest:** OAuth refresh tokens, access tokens, and stored OAuth client secrets are encrypted at rest in SQLite using `HMAC-SHA256 + SHA256-CTR` (`token_crypto.encrypt_secret` / `decrypt_secret`, keyed via `OAUTH_ENCRYPTION_KEY` or persistent `data/.oauth_master_key`). Tampered payloads fail MAC verification cleanly.
+- **Zero Secret Leakage:** `serialize_social_account` never emits ciphertext or decrypted tokens; `redact_secrets` strips `Bearer ...`, `ya29.*`, `1//*`, `EAAG*`, `IGQV*`, query secrets, and known keys prior to logging or DB error storage.
+- **Explicit Consent for Temporary Instagram Media Hosting:** Temporary public URL tokens (`/api/v1/publishing/temp-media/{token}`) remain disabled unless both `temp_media_host_consent=True` and an `https://` `temp_media_base_url` are explicitly configured, expire after 30 minutes, and are immediately revoked in `finally` blocks and on server startup (`reconcile_interrupted_publish_jobs`).
+- **Mandatory Disclaimer & Rights Safety:** Mandatory disclaimers and source ownership/clearance checklists are informational workflow protections only and do not establish fair use, grant third-party rights, or immunize uploads against platform copyright claims or strikes.

@@ -7,6 +7,7 @@ import { Button } from "../../components/ui/button";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "../../components/ui/tabs";
 import { useBackendHealth } from "../../hooks/useBackendHealth";
 import { api } from "../../services/api";
+import { SocialSettingsSection } from "../publishing/components/SocialSettingsSection";
 
 export const SettingsPage: React.FC = () => {
   const { health } = useBackendHealth();
@@ -89,6 +90,7 @@ export const SettingsPage: React.FC = () => {
         <TabsList>
           <TabsTrigger value="hardware">Hardware & Acceleration</TabsTrigger>
           <TabsTrigger value="transcription">Transcription Defaults</TabsTrigger>
+          <TabsTrigger value="publishing" data-testid="settings-tab-publishing">Social &amp; Publishing</TabsTrigger>
           <TabsTrigger value="security">Local Isolation</TabsTrigger>
         </TabsList>
 
@@ -255,6 +257,10 @@ export const SettingsPage: React.FC = () => {
               </div>
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="publishing" className="space-y-4">
+          <SocialSettingsSection />
         </TabsContent>
 
         <TabsContent value="security" className="space-y-4">

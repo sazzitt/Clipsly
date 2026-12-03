@@ -681,3 +681,14 @@ To ensure no unapproved assumptions are made, the following architectural option
 - **Primary Clipping Workflow:** "AI Auto Clips" is now the primary workflow entry point (`Upload Complete` -> `AI Auto Clips`, `VideoDetailPage` CTA & tab, `HighlightsPage`), automating audio extraction, full-video transcription (including streaming 15-minute WAV chunks with 5-second overlap for long videos up to 2 hours / 7200s), 4D highlight scoring & near-duplicate suppression, multi-clip 9:16 rendering, and synced `.ass`/karaoke subtitle generation with zero required manual timestamps.
 - **Secondary Manual Override:** Single-range timestamped clipping remains accessible as `"Manual Clip"` cleanly separated from the AI workflow.
 - **Honest AI Scope:** Highlight candidate ranking uses the deterministic 4-dimensional heuristic scoring engine (Hook 30%, Coherence 30%, Density 25%, Sentiment 15%) rather than an embedded local LLM.
+
+---
+
+## 33. Clipsly V1.2: Hinglish Subtitles & Automated Social Publishing
+
+- **Default Hinglish Subtitle Output (`hinglish`):** Converts Hindi Devanagari words from local Faster-Whisper (`task="transcribe"`) into natural Roman Hindi while keeping English code-switched words intact, preserving immutable raw transcripts (`original_text`) and locking word timestamps (`start_ms`/`end_ms`). Also supports `english`, `hindi` (Devanagari Unicode with HarfBuzz/libass `Nirmala UI` shaping & `Spacing=0`), and `auto` modes with `needs_review` uncertainty flagging.
+- **Social Publishing & Rights Compliance Workflow:**
+  - **YouTube Data API v3:** Official OAuth 2.0 resumable uploads with channel selection, configurable privacy (`private` default), `made_for_kids`, context-grounded title/description/hashtags/tags/category/thumbnail recommendations, duplicate upload guard, and non-removable **Mandatory YouTube Disclaimer** (with explicit notice that disclaimers do not override copyright law or grant fair use).
+  - **Instagram Graph Publishing API:** Supports Instagram Professional (Business/Creator) accounts only with explicit user consent for temporary expiring public HTTPS media URLs and immediate token revocation after publishing; personal consumer accounts and browser password automation are explicitly unsupported, with a clean Manual Copy Package fallback always available.
+  - **Copyright & Rights Review Gate:** Persistent `ClipRightsReview` (`RIGHTS_CONFIRMED`, `REVIEW_REQUIRED`, `RIGHTS_UNKNOWN`) blocks automated publishing/scheduling until user confirmation is recorded.
+  - **Local Scheduler:** Persists `SCHEDULED` jobs in SQLite WAL and runs inside the local FastAPI lifespan loop (explicitly noting that the workstation and Clipsly must remain running at the scheduled time).

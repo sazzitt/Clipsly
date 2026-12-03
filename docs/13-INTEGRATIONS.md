@@ -80,6 +80,8 @@ The core system coordinates four foundational external technologies:
 | **Heuristic Highlight Engine** | Deterministic hook, pacing, and boundary scoring | Python CPU service (0 MB VRAM) | **CONFIRMED (ADR-003)** |
 | **External LLM APIs (Optional)**| Semantic highlight ranking (Gemini/OpenAI) | HTTPS / TLS client (0 MB VRAM) | **CONFIRMED (ADR-003)** |
 | **SQLite-Backed Asyncio Queue** | Long-running task orchestration & persistence | In-process queue + SQLite WAL | **CONFIRMED (ADR-001)** |
+| **YouTube Data API v3** | Resumable Shorts MP4 uploads + OAuth 2.0 token refresh | Official OAuth + chunked HTTPS `PUT` (`httpx`) | **IMPLEMENTED (v1.2)** |
+| **Instagram Graph Publishing API** | Reels Publishing (`REELS` container + poll + `media_publish`) | Official OAuth (Professional/Creator/Business + explicit HTTPS consent or manual fallback) | **IMPLEMENTED (v1.2)** |
 
 ---
 

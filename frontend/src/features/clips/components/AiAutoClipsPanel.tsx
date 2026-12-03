@@ -121,6 +121,7 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
   const [subtitlePreset, setSubtitlePreset] = useState<string>("KARAOKE_AMBER");
   const [subtitleLanguage, setSubtitleLanguage] = useState<SubtitleLanguageMode>("hinglish");
   const [subtitleEnabled, setSubtitleEnabled] = useState<boolean>(true);
+  const [autoPublish, setAutoPublish] = useState<boolean>(false);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
   const [batch, setBatch] = useState<AiAutoClipBatch | null>(null);
@@ -219,6 +220,7 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
         subtitle_preset: subtitlePreset,
         subtitle_language: subtitleLanguage,
         auto_generate_clips: autoGenerateClips,
+        auto_publish: autoPublish,
         force_redetect: true,
       });
       setBatch(started);
@@ -505,6 +507,18 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
                 />
                 <Captions className="h-3.5 w-3.5 text-primary" />
                 <span>Auto-generate synced subtitles</span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer text-foreground">
+                <input
+                  type="checkbox"
+                  data-testid="ai-auto-publish-checkbox"
+                  checked={autoPublish}
+                  onChange={(e) => setAutoPublish(e.target.checked)}
+                  disabled={isBatchActive}
+                  className="rounded border-border accent-primary"
+                />
+                <span>Prepare social captions &amp; publishing queue</span>
               </label>
 
               <button

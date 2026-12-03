@@ -968,3 +968,17 @@ export interface Clip {
 - `POST /api/v1/ai-clips/batches/{batch_id}/retry` -> `202 Accepted`: Retries failed/cancelled/pending selected candidates without duplicating completed clips.
 - `POST /api/v1/ai-clips/batches/{batch_id}/items/{item_id}/regenerate` -> `202 Accepted`: Regenerates a single candidate clip in place.
 - `POST /api/v1/ai-clips/batches/{batch_id}/cancel` -> `200 OK`: Cooperatively cancels active FFmpeg/Whisper/highlight child tasks and remaining pending batch items while preserving completed clips.
+
+---
+
+## 17. Module J: V1.2 Social Publishing, OAuth & Rights API (`/api/v1/publishing`)
+
+- `GET /api/v1/publishing/config`, `PUT /api/v1/publishing/config`: Read/update global `auto_publish_enabled`, platform toggles, `default_privacy`, `channel_description_template`, non-empty `mandatory_disclaimer`, `disclaimer_required`, and encrypted OAuth App Client IDs/Secrets.
+- `GET /api/v1/publishing/accounts`, `PATCH /api/v1/publishing/accounts/{account_id}`, `DELETE /api/v1/publishing/accounts/{account_id}`: List connected accounts (tokens/secrets never serialized), update selection or temporary HTTPS media consent, or disconnect and wipe tokens.
+- `POST /api/v1/publishing/oauth/{platform}/start`, `GET /api/v1/publishing/oauth/{platform}/callback`: PKCE/CSRF OAuth 2.0 initiation and callback for `youtube` and `instagram` (enforcing Professional account eligibility).
+- `GET /api/v1/publishing/clips/{clip_id}/rights`, `PUT /api/v1/publishing/clips/{clip_id}/rights`: Manage per-clip Copyright & Content Rights Checklist (`RIGHTS_CONFIRMED`, `REVIEW_REQUIRED`, `RIGHTS_UNKNOWN`).
+- `GET /api/v1/publishing/jobs`, `POST /api/v1/publishing/jobs`, `GET /api/v1/publishing/jobs/{job_id}`: Prepare and inspect multi-platform publishing queue & history jobs with context-grounded metadata and mandatory disclaimer.
+- `PUT /api/v1/publishing/jobs/{job_id}/targets/{target_id}`, `POST /api/v1/publishing/jobs/{job_id}/regenerate`: Edit or regenerate platform metadata while enforcing `disclaimer_required` lock (`422` if mandatory disclaimer removed).
+- `POST /api/v1/publishing/jobs/{job_id}/publish`, `POST /api/v1/publishing/jobs/{job_id}/cancel`, `GET /api/v1/publishing/jobs/{job_id}/manual-package`: Execute/schedule/retry failed targets (`409` if rights unconfirmed), cancel pending uploads, or fetch downloadable MP4 + copy-ready captions.
+- `GET /api/v1/publishing/temp-media/{token}`: Consent- and expiry-gated MP4 fetch endpoint for Instagram Graph container creation (revoked immediately upon completion/failure).
+- Also added `GET /api/v1/subtitles/languages` listing supported subtitle modes (`hinglish` default, `english`, `hindi`, `auto`).

@@ -324,6 +324,15 @@ Because SQLite and the Windows NTFS filesystem do **not** share a distributed tr
 4. **Strict Security & Path Containment:** `resolve_export_disk_path` constrains export streaming, download, serialization (`file_exists`), and `DELETE /exports/{id}?delete_file=true` exclusively to `settings.EXPORT_DIR` (never allowing export deletion to touch `storage/clips/` or `data/`). API error messages strip local workstation/user prefixes (`redact_host_paths`).
 5. **Clip Media Sync Guard & Final Preview Distinction (Phase 19):** `validate_burn_in_prerequisites` rejects export requests (`409 Conflict`) when saved `start_ms`, `end_ms`, or `conversion_mode` differ from the clip's last rendered baseline (`rendered_start_ms`, `rendered_end_ms`, `rendered_conversion_mode`). In Studio UI, `Live Editor Preview` renders DOM `SubtitleLiveOverlay` over `/api/v1/clips/{id}/stream`, while `Final Rendered Preview` streams the validated MP4 from `/api/v1/exports/{exportId}/stream` with DOM overlay disabled to guarantee zero duplicate subtitles.
 
+---
+
+## 11. V1.2 Hinglish & Multilingual Subtitle Engine
+
+- **Default Language (`hinglish`):** System defaults (`DEFAULT_SUBTITLE_LANGUAGE = "hinglish"`, `subtitle.default_language = "hinglish"`) produce natural Roman Hindi for spoken Hindi while leaving English speech/loanwords intact (`transliteration.py`). Supported modes: `hinglish`, `english`, `hindi` (Devanagari Unicode), and `auto`.
+- **Source Truth & Timestamp Lock:** Whisper always runs with explicit `task="transcribe"`; original transcript text is retained in `subtitle_events.original_text` alongside immutable `Transcript`/`TranscriptSegment` records, and word `start_ms`/`end_ms` timings remain untouched across language transforms and aligned manual edits.
+- **Script Anomaly & Review Guard:** Unexpected CJK/Arabic script drift triggers secondary language re-probing in `transcription.py`, and remaining unverified or non-requested-script segments flag `needs_review=True` + `review_reason` rather than inventing translations.
+- **Devanagari HarfBuzz/Libass Shaping:** `font_manager.py` resolves `Nirmala UI` cleanly from Windows multi-face registry keys (`" & "` splitting), and `ass_generator.py` forces `Spacing=0.0` whenever Devanagari glyphs are present so HarfBuzz renders conjuncts (`प्रोजेक्ट`, `करेंगे`) and matras crisply without dotted circles.
+
 
 
 

@@ -5,6 +5,7 @@ from backend.app.api.v1 import (
     exports,
     highlights,
     jobs,
+    publishing,
     subtitles,
     system,
     transcripts,
@@ -23,3 +24,4 @@ api_router.include_router(highlights.router)
 api_router.include_router(clips.router)
 api_router.include_router(subtitles.router)
 api_router.include_router(exports.router)
+api_router.include_router(publishing.router)

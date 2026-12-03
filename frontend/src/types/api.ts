@@ -723,6 +723,7 @@ export interface AiAutoClipRunRequest {
   subtitle_preset?: string;
   subtitle_language?: SubtitleLanguageMode | string;
   auto_generate_clips?: boolean;
+  auto_publish?: boolean;
   force_cpu?: boolean;
   force_redetect?: boolean;
   force_retranscribe?: boolean;
@@ -785,6 +786,7 @@ export interface AiAutoClipBatch {
   subtitle_style_preset: string;
   subtitle_language?: SubtitleLanguageMode | string;
   auto_generate_clips: boolean;
+  auto_publish?: boolean;
   force_cpu: boolean;
   transcription_model?: string | null;
   language?: string | null;
@@ -798,5 +800,159 @@ export interface AiAutoClipBatch {
   created_at?: string | null;
   updated_at?: string | null;
   items: AiAutoClipItem[];
+}
+
+export type SocialPlatform = "youtube" | "instagram";
+
+export type PublishStatus =
+  | "DRAFT"
+  | "READY"
+  | "REVIEW_REQUIRED"
+  | "SCHEDULED"
+  | "UPLOADING"
+  | "PUBLISHED"
+  | "FAILED"
+  | "CANCELLED";
+
+export type RightsReviewStatus = "RIGHTS_CONFIRMED" | "REVIEW_REQUIRED" | "RIGHTS_UNKNOWN";
+
+export type SourceOwnership =
+  | "OWN_ORIGINAL"
+  | "LICENSED_PERMISSION"
+  | "THIRD_PARTY_COMMENTARY"
+  | "UNKNOWN";
+
+export interface PublishingConfig {
+  auto_publish_enabled: boolean;
+  youtube_enabled: boolean;
+  instagram_enabled: boolean;
+  default_privacy: "private" | "unlisted" | "public";
+  made_for_kids: boolean;
+  channel_description_template: string;
+  mandatory_disclaimer: string;
+  disclaimer_required: boolean;
+  youtube_client_id: string;
+  has_youtube_credentials: boolean;
+  instagram_client_id: string;
+  has_instagram_credentials: boolean;
+  local_scheduler_notice: string;
+  disclaimer_legal_notice: string;
+  instagram_api_notice: string;
+}
+
+export interface SocialAccount {
+  id: string;
+  platform: SocialPlatform;
+  account_name: string;
+  external_account_id: string;
+  handle?: string | null;
+  account_type: string;
+  is_selected: boolean;
+  auto_publish_enabled: boolean;
+  status: "CONNECTED" | "EXPIRED" | "DISCONNECTED" | "INELIGIBLE";
+  has_refresh_token: boolean;
+  token_expires_at?: string | null;
+  scopes: string[];
+  default_privacy: "private" | "unlisted" | "public";
+  made_for_kids: boolean;
+  default_category_id: string;
+  description_template: string;
+  mandatory_disclaimer: string;
+  disclaimer_required: boolean;
+  temp_media_host_consent: boolean;
+  temp_media_base_url?: string | null;
+  last_error?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface ClipRightsReview {
+  id?: string | null;
+  clip_id: string;
+  video_id: string;
+  source_ownership: SourceOwnership;
+  user_confirmed_rights: boolean;
+  third_party_footage: boolean;
+  third_party_music: boolean;
+  attribution_notes: string;
+  license_notes: string;
+  review_status: RightsReviewStatus;
+  reason: string;
+  auto_publish_permitted: boolean;
+  reviewed_at?: string | null;
+}
+
+export interface PublishPlatformTarget {
+  id: string;
+  publish_job_id: string;
+  social_account_id?: string | null;
+  platform: SocialPlatform;
+  account_name?: string | null;
+  account_handle?: string | null;
+  account_type?: string | null;
+  account_status?: string | null;
+  temp_media_host_consent: boolean;
+  status: PublishStatus;
+  progress_percent: number;
+  title?: string | null;
+  caption?: string | null;
+  description?: string | null;
+  hashtags: string[];
+  tags: string[];
+  category_id?: string | null;
+  privacy_status: string;
+  made_for_kids: boolean;
+  thumbnail_recommendation?: string | null;
+  disclaimer_text: string;
+  disclaimer_attached: boolean;
+  external_media_id?: string | null;
+  external_url?: string | null;
+  container_id?: string | null;
+  error_message?: string | null;
+  attempt_count: number;
+  published_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+}
+
+export interface PublishJob {
+  id: string;
+  clip_id: string;
+  clip_title?: string | null;
+  export_job_id?: string | null;
+  video_id: string;
+  batch_id?: string | null;
+  overall_status: PublishStatus;
+  schedule_mode: "MANUAL" | "IMMEDIATE" | "SCHEDULED";
+  scheduled_for?: string | null;
+  rights_status_snapshot: RightsReviewStatus;
+  auto_triggered: boolean;
+  started_at?: string | null;
+  completed_at?: string | null;
+  created_at?: string | null;
+  updated_at?: string | null;
+  targets: PublishPlatformTarget[];
+}
+
+export interface ManualPublishPackage {
+  publish_job_id: string;
+  clip_id: string;
+  clip_title?: string | null;
+  export_job_id?: string | null;
+  download_url?: string | null;
+  platforms: Record<
+    string,
+    {
+      title?: string | null;
+      caption?: string | null;
+      description?: string | null;
+      hashtags: string[];
+      tags: string[];
+      category_id?: string | null;
+      privacy_status?: string | null;
+      thumbnail_recommendation?: string | null;
+      disclaimer_text?: string | null;
+    }
+  >;
 }
 

@@ -103,6 +103,15 @@ class Settings(BaseSettings):
     def TEMP_DIR(self) -> Path:
         return self.STORAGE_DIR / "temp"
 
+    # Social Publishing OAuth 2.0 Configuration (optional env defaults; tokens encrypted at rest)
+    OAUTH_ENCRYPTION_KEY: str | None = None
+    YOUTUBE_CLIENT_ID: str | None = None
+    YOUTUBE_CLIENT_SECRET: str | None = None
+    YOUTUBE_REDIRECT_URI: str = "http://127.0.0.1:8000/api/v1/publishing/oauth/youtube/callback"
+    INSTAGRAM_CLIENT_ID: str | None = None
+    INSTAGRAM_CLIENT_SECRET: str | None = None
+    INSTAGRAM_REDIRECT_URI: str = "http://127.0.0.1:8000/api/v1/publishing/oauth/instagram/callback"
+
     @property
     def SUBTITLES_DIR(self) -> Path:
         return self.STORAGE_DIR / "subtitles"

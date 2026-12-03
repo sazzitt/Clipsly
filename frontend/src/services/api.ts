@@ -692,6 +692,161 @@ export const api = {
         signal,
       }),
   },
+
+  publishing: {
+    getConfig: (signal?: AbortSignal) =>
+      request<import("@/types/api").PublishingConfig>("/publishing/config", { method: "GET", signal }),
+    updateConfig: (
+      payload: Partial<
+        import("@/types/api").PublishingConfig & {
+          youtube_client_secret?: string;
+          instagram_client_secret?: string;
+        }
+      >,
+      signal?: AbortSignal
+    ) =>
+      request<import("@/types/api").PublishingConfig>("/publishing/config", {
+        method: "PUT",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    getAccounts: (signal?: AbortSignal) =>
+      request<{ accounts: import("@/types/api").SocialAccount[] }>("/publishing/accounts", {
+        method: "GET",
+        signal,
+      }),
+    startOAuth: (platform: "youtube" | "instagram", frontendOrigin?: string, signal?: AbortSignal) =>
+      request<{ platform: string; state: string; auth_url: string; expires_at: string }>(
+        `/publishing/oauth/${platform}/start`,
+        {
+          method: "POST",
+          body: JSON.stringify({ frontend_origin: frontendOrigin || window.location.origin }),
+          signal,
+        }
+      ),
+    updateAccount: (
+      accountId: string,
+      payload: Partial<import("@/types/api").SocialAccount>,
+      signal?: AbortSignal
+    ) =>
+      request<import("@/types/api").SocialAccount>(`/publishing/accounts/${encodeURIComponent(accountId)}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    disconnectAccount: (accountId: string, signal?: AbortSignal) =>
+      request<import("@/types/api").SocialAccount>(`/publishing/accounts/${encodeURIComponent(accountId)}`, {
+        method: "DELETE",
+        signal,
+      }),
+    getRights: (clipId: string, signal?: AbortSignal) =>
+      request<import("@/types/api").ClipRightsReview>(`/publishing/clips/${encodeURIComponent(clipId)}/rights`, {
+        method: "GET",
+        signal,
+      }),
+    updateRights: (
+      clipId: string,
+      payload: {
+        source_ownership: import("@/types/api").SourceOwnership;
+        user_confirmed_rights: boolean;
+        third_party_footage: boolean;
+        third_party_music: boolean;
+        attribution_notes?: string;
+        license_notes?: string;
+      },
+      signal?: AbortSignal
+    ) =>
+      request<import("@/types/api").ClipRightsReview>(`/publishing/clips/${encodeURIComponent(clipId)}/rights`, {
+        method: "PUT",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    listJobs: (params?: { clip_id?: string; status?: string }, signal?: AbortSignal) => {
+      const sp = new URLSearchParams();
+      if (params?.clip_id) sp.set("clip_id", params.clip_id);
+      if (params?.status) sp.set("status", params.status);
+      const q = sp.toString();
+      return request<{ jobs: import("@/types/api").PublishJob[] }>(`/publishing/jobs${q ? `?${q}` : ""}`, {
+        method: "GET",
+        signal,
+      });
+    },
+    createJob: (
+      payload: {
+        clip_id: string;
+        platforms?: string[];
+        export_job_id?: string;
+        schedule_mode?: "MANUAL" | "IMMEDIATE" | "SCHEDULED";
+        scheduled_for?: string;
+        ensure_export?: boolean;
+      },
+      signal?: AbortSignal
+    ) =>
+      request<import("@/types/api").PublishJob>("/publishing/jobs", {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    getJob: (jobId: string, signal?: AbortSignal) =>
+      request<import("@/types/api").PublishJob>(`/publishing/jobs/${encodeURIComponent(jobId)}`, {
+        method: "GET",
+        signal,
+      }),
+    regenerateMetadata: (jobId: string, platform?: string, signal?: AbortSignal) =>
+      request<import("@/types/api").PublishJob>(`/publishing/jobs/${encodeURIComponent(jobId)}/regenerate`, {
+        method: "POST",
+        body: JSON.stringify(platform ? { platform } : {}),
+        signal,
+      }),
+    updateTarget: (
+      jobId: string,
+      targetId: string,
+      payload: {
+        title?: string;
+        caption?: string;
+        description?: string;
+        hashtags?: string[];
+        tags?: string[];
+        category_id?: string;
+        privacy_status?: string;
+        made_for_kids?: boolean;
+      },
+      signal?: AbortSignal
+    ) =>
+      request<import("@/types/api").PublishJob>(
+        `/publishing/jobs/${encodeURIComponent(jobId)}/targets/${encodeURIComponent(targetId)}`,
+        {
+          method: "PUT",
+          body: JSON.stringify(payload),
+          signal,
+        }
+      ),
+    publishJob: (
+      jobId: string,
+      payload: {
+        mode?: "IMMEDIATE" | "SCHEDULED";
+        scheduled_for?: string;
+        platforms?: string[];
+        retry_failed_only?: boolean;
+      },
+      signal?: AbortSignal
+    ) =>
+      request<import("@/types/api").PublishJob>(`/publishing/jobs/${encodeURIComponent(jobId)}/publish`, {
+        method: "POST",
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    cancelJob: (jobId: string, signal?: AbortSignal) =>
+      request<import("@/types/api").PublishJob>(`/publishing/jobs/${encodeURIComponent(jobId)}/cancel`, {
+        method: "POST",
+        signal,
+      }),
+    getManualPackage: (jobId: string, signal?: AbortSignal) =>
+      request<import("@/types/api").ManualPublishPackage>(
+        `/publishing/jobs/${encodeURIComponent(jobId)}/manual-package`,
+        { method: "GET", signal }
+      ),
+  },
 };
 
 // Backward-compatibility helpers for Phase 06 components

@@ -116,3 +116,13 @@ Every feature follows a disciplined 5-stage lifecycle:
 - Primary UI workflow implemented in `frontend/src/features/clips/components/AiAutoClipsPanel.tsx` and mounted on `VideoDetailPage.tsx` (`?tab=auto-clips` primary CTA + tab) and `HighlightsPage.tsx`, with `UploadPage.tsx` routing post-upload directly to AI Auto Clips.
 - Manual timestamped clip creation remains accessible cleanly via secondary `"Manual Clip"` actions opening `GenerateClipModal.tsx`.
 - Backend schema revision upgraded to Alembic `095bc91dbeff` (`auto_clip_batches`, `auto_clip_batch_items`).
+
+---
+
+## 6. V1.2 Hinglish Subtitles & Publishing Workstation
+
+- **Subtitle Language UI:** `SettingsPage.tsx`, `AiAutoClipsPanel.tsx`, `TranscriptionPanel.tsx`, `StudioPage.tsx`, and `SubtitleEventEditor.tsx` default to `hinglish` (`Hinglish (Roman Script)`) and surface `needs_review` badges plus immutable `original_text`.
+- **Social Settings & Publishing Workstation:**
+  - `SettingsPage.tsx` (`Social & Publishing` tab -> `SocialSettingsSection.tsx`): OAuth connection cards, Instagram Professional / HTTPS consent controls, Auto Publishing toggles, and locked Mandatory YouTube Disclaimer editor.
+  - `PublishingPage.tsx` (`/publishing`, linked from `Sidebar.tsx` and `StudioPage.tsx`): Publishing Queue, Published History, inline `RightsReviewPanel.tsx`, AI metadata editor/regenerator, local scheduler controls, and Manual Copy Package fallback.
+  - Schema migrated sequentially to `9b101934f64c` -> `daf929b1fa0f (head)`.

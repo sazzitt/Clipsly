@@ -6,6 +6,7 @@ import {
   Upload,
   Film,
   Download,
+  UploadCloud,
   Settings,
   HardDrive,
   Scissors,
@@ -33,6 +34,7 @@ const navItems: NavItem[] = [
   { label: "Upload Video", to: "/upload", icon: Upload },
   { label: "Clips Library", to: "/clips", icon: Film },
   { label: "Export Queue", to: "/exports", icon: Download },
+  { label: "Publishing", to: "/publishing", icon: UploadCloud },
   { label: "Settings", to: "/settings", icon: Settings },
 ];
 

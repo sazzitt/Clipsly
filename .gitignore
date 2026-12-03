@@ -21,6 +21,7 @@ htmlcov/
 .env.*.local
 *.pem
 *.key
+data/.oauth_master_key
 
 # Database
 data/*.db

@@ -357,15 +357,18 @@ async def reconcile_interrupted_startup_state(db: AsyncSession) -> Dict[str, int
         recovered_clips += 1
 
     from backend.app.services.auto_clips.orchestrator import reconcile_interrupted_auto_clip_batches
+    from backend.app.services.publishing.publish_orchestrator import reconcile_interrupted_publish_jobs
 
     await db.commit()
     batch_recovery = await reconcile_interrupted_auto_clip_batches(db)
+    publish_recovery = await reconcile_interrupted_publish_jobs(db)
     return {
         "purged_temp_files": purged_temp_files,
         "interrupted_jobs": interrupted_jobs,
         "recovered_audio_assets": recovered_audio_assets,
         "recovered_clips": recovered_clips,
         **batch_recovery,
+        **publish_recovery,
     }
 
 

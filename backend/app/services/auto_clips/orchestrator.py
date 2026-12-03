@@ -512,6 +512,40 @@ async def _execute_batch_items(
                     await _recount_batch_stats(session, batch_row)
                 await session.commit()
 
+                # Stage 5 (Optional v1.2 Auto Publish): render burned MP4 + prepare metadata + respect rights gate
+                should_auto_pub = bool(getattr(batch_obj, "auto_publish", False))
+                if not should_auto_pub:
+                    from backend.app.services.publishing.config_service import get_publishing_config
+
+                    pub_cfg = await get_publishing_config(session)
+                    should_auto_pub = bool(pub_cfg.get("auto_publish_enabled", False))
+
+                if should_auto_pub and (not subtitle_enabled or refreshed_item.subtitle_status == "GENERATED"):
+                    try:
+                        from backend.app.services.publishing.publish_orchestrator import (
+                            execute_publish_job,
+                            prepare_publish_job,
+                        )
+
+                        pub_job = await prepare_publish_job(
+                            session,
+                            clip_id=refreshed_clip.id,
+                            batch_id=batch_id,
+                            schedule_mode="IMMEDIATE",
+                            auto_triggered=True,
+                            idempotency_key=f"batch:{batch_id}:clip:{refreshed_clip.id}",
+                            ensure_export=subtitle_enabled,
+                            force_cpu=use_force_cpu,
+                        )
+                        if pub_job.overall_status == "READY":
+                            asyncio.create_task(execute_publish_job(pub_job.id))
+                    except Exception as pub_exc:
+                        logger.warning(
+                            "Auto-publish preparation skipped/failed for clip %s: %s",
+                            refreshed_clip.id,
+                            pub_exc,
+                        )
+
         except asyncio.CancelledError:
             await _mark_batch_cancelled(batch_id, job_id)
             return

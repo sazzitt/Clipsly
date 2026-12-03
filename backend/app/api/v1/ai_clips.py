@@ -153,6 +153,7 @@ async def _serialize_batch(batch: AutoClipBatch, db: AsyncSession) -> AiAutoClip
         subtitle_style_preset=batch.subtitle_style_preset,
         subtitle_language=getattr(batch, "subtitle_language", SUBTITLE_LANGUAGE_HINGLISH) or SUBTITLE_LANGUAGE_HINGLISH,
         auto_generate_clips=batch.auto_generate_clips,
+        auto_publish=bool(getattr(batch, "auto_publish", False)),
         force_cpu=batch.force_cpu,
         transcription_model=batch.transcription_model,
         language=batch.language,
@@ -246,6 +247,14 @@ async def start_ai_auto_clips(
     db.add(job)
     await db.flush()
 
+    from backend.app.services.publishing.config_service import get_publishing_config
+
+    pub_cfg = await get_publishing_config(db)
+    resolved_auto_publish = (
+        bool(req.auto_publish) if req.auto_publish is not None else bool(pub_cfg.get("auto_publish_enabled", False))
+    )
+    req.auto_publish = resolved_auto_publish
+
     batch = AutoClipBatch(
         id=batch_id,
         video_id=video_id,
@@ -261,6 +270,7 @@ async def start_ai_auto_clips(
         subtitle_style_preset=req.subtitle_preset,
         subtitle_language=resolved_sub_lang,
         auto_generate_clips=req.auto_generate_clips,
+        auto_publish=resolved_auto_publish,
         force_cpu=req.force_cpu,
         transcription_model=req.model_name,
         language=req.language,

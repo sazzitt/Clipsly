@@ -559,3 +559,10 @@ All endpoints return the standard Clipsly error envelope:
 - `CONFLICT` (`409`): Clip not `COMPLETED`, subtitle track uncompiled (`compile_status != 'COMPILED'`), active render/job conflict, or stream/download requested before `COMPLETED`.
 - `INVALID_FILE_FORMAT` (`400`): Source clip MP4 or compiled `.ass` document failed structural/FFprobe integrity validation.
 - `INSUFFICIENT_STORAGE` (`507`): Local SSD free space below minimum burn-in render threshold.
+
+---
+
+## 5. V1.2 Multilingual Extensions (`9b101934f64c`)
+
+- **`GET /api/v1/subtitles/languages`:** Returns `{languages: [...], default_language, total}` supporting `hinglish`, `english`, `hindi`, and `auto`.
+- **Extended Subtitle DTOs:** `SubtitleTrackResponse` adds `language`, `source_language`, and `needs_review_count`; `SubtitleEventResponse` adds `original_text`, `needs_review`, and `review_reason`. `POST /api/v1/clips/{clip_id}/subtitles/generate` accepts optional `language` and preserves the active visual preset across language regeneration.

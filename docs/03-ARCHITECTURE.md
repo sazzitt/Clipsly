@@ -501,3 +501,14 @@ FastAPI utilizes the modern `lifespan` context manager to orchestrate clean star
 - **Long-Video Streaming Transcription (`transcription.py`):** Audio exceeding 900s (up to 7200s / 2 hours) is sliced sequentially via streaming `wave` reads in `64K`-frame blocks into temporary `TEMP_DIR` WAV chunks (with 5s overlap), shifted deterministically into global timeline coordinates, deduplicated at chunk seams, and unlinked immediately after each chunk.
 - **Coherence & Deduplication Enhancements (`highlight_detection/`):** Candidate window generation pre-caches word timestamps (`O(N)`), prioritizes sentence/pause starts, and applies normalized trigram/token overlap suppression alongside temporal IoM NMS (`overlap_threshold=0.45`).
 - **Failure Isolation & Recovery:** `auto_clip_batches` + `auto_clip_batch_items` isolate per-candidate failures (`PARTIAL_COMPLETED`), preserve completed clips across cancellation/restart (`reconcile_interrupted_auto_clip_batches`), and support `/retry` without duplicating already completed clips.
+
+---
+
+## 15. V1.2 Hinglish Subtitle & Social Publishing Architecture
+
+- **Hinglish & Script-Safe Subtitle Pipeline (`services/subtitles/transliteration.py`, `ass_generator.py`):** Explicit `task="transcribe"` preserves original transcript truth; word-level timestamps remain locked across language transforms (`hinglish`, `english`, `hindi`, `auto`), unexpected CJK/Arabic script drift triggers fallback re-probe/flagging (`needs_review`), and `ass_generator.py` forces `Spacing=0.0` on Devanagari glyphs (`Nirmala UI`) to preserve HarfBuzz matra/conjunct ligatures in libass.
+- **Publishing Subsystem (`services/publishing/`):**
+  - `token_crypto.py`: Stdlib HMAC-SHA256 + SHA256-CTR authenticated encryption at rest for OAuth tokens and client secrets, plus `redact_secrets` log/error sanitizer.
+  - `oauth_service.py`: Single-use PKCE/CSRF `OAuthStateToken` validation, Google OAuth 2.0 refresh, and Meta Business/Creator eligibility verification.
+  - `metadata_generator.py` & `config_service.py`: Transcript-grounded metadata synthesis with mandatory disclaimer locking (`enforce_mandatory_disclaimer`).
+  - `rights_service.py`, `publish_orchestrator.py`, `scheduler_service.py`: Rights-gated orchestration with per-platform failure isolation, retry-failed-only execution, startup reconciliation (`reconcile_interrupted_publish_jobs`), and persistent `PublishSchedulerService`.

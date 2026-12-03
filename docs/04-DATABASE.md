@@ -683,3 +683,19 @@ Implemented in Alembic revision `095bc91dbeff_add_auto_clip_batches_tables.py` (
 
 - **`auto_clip_batches`:** Tracks end-to-end automated analysis and multi-clip generation configuration (`desired_clip_count`, `clip_duration_preset`, `min_highlight_score`, `conversion_mode`, `subtitle_enabled`, `subtitle_style_preset`, `auto_generate_clips`), lifecycle status (`QUEUED`, `ANALYZING`, `TRANSCRIBING`, `DETECTING`, `CANDIDATES_READY`, `GENERATING`, `COMPLETED`, `PARTIAL_COMPLETED`, `FAILED`, `CANCELLED`, `INTERRUPTED`), `progress_percent`, linked `processing_job_id`, and item counters.
 - **`auto_clip_batch_items`:** Tracks per-candidate `rank`, selection toggle (`is_selected`), per-clip framing/subtitle preset overrides, FK links to `highlights` and generated `clips`, `status` (`PENDING`, `SELECTED`, `GENERATING`, `SUBTITLING`, `COMPLETED`, `FAILED`, `CANCELLED`), `subtitle_status` (`PENDING`, `GENERATED`, `SKIPPED`, `FAILED`), and isolated error messages.
+
+---
+
+## 13. V1.2 Hinglish Subtitle & Social Publishing Schema (Revisions `9b101934f64c`, `daf929b1fa0f`)
+
+- **Subtitle Language & Review Extensions (`9b101934f64c`):**
+  - `subtitle_tracks`: adds `language` (default `'hinglish'`) and `source_language`.
+  - `subtitle_events`: adds `original_text`, `needs_review` (default `0`), and `review_reason`.
+  - `auto_clip_batches`: adds `subtitle_language` (default `'hinglish'`).
+- **Publishing, OAuth & Rights Tables (`daf929b1fa0f`, `backend/app/models/publishing.py`):**
+  - `auto_clip_batches`: adds `auto_publish` (boolean default `0`).
+  - `social_accounts`: OAuth 2.0 accounts (`youtube`, `instagram`), `encrypted_access_token`, `encrypted_refresh_token`, channel preferences, `mandatory_disclaimer`, `temp_media_host_consent`, and `temp_media_base_url`.
+  - `oauth_state_tokens`: single-use CSRF/PKCE state tokens with expiry.
+  - `clip_rights_reviews`: unique per-clip rights checklist (`source_ownership`, `user_confirmed_rights`, `third_party_footage`, `third_party_music`, `review_status` in `RIGHTS_CONFIRMED | REVIEW_REQUIRED | RIGHTS_UNKNOWN`).
+  - `publish_jobs`: persistent queue/schedule jobs (`overall_status` across 8 states, `scheduled_for`, `rights_status_snapshot`, `idempotency_key`).
+  - `publish_platform_targets`: isolated per-platform target metadata, mandatory disclaimer verification flags, progress, external media IDs/URLs, short-lived `temp_media_token`, and redacted errors.

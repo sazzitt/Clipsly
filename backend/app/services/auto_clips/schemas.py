@@ -30,6 +30,10 @@ class AiAutoClipRunRequest(BaseModel):
         default=True,
         description="When true, automatically renders top candidates into vertical clips + subtitles; when false, stops at candidates ready for manual selection",
     )
+    auto_publish: Optional[bool] = Field(
+        default=None,
+        description="When true (or enabled in global publishing settings), automatically prepares burned MP4s & publishing queue/uploads respecting rights review",
+    )
     force_cpu: bool = Field(default=False, description="Force CPU libx264 for clip generation")
     force_redetect: bool = Field(default=True, description="Re-score transcript candidates using these batch settings")
     force_retranscribe: bool = Field(default=False, description="Re-run Whisper transcription even if transcript exists")
@@ -100,6 +104,7 @@ class AiAutoClipBatchResponse(BaseModel):
     subtitle_style_preset: str
     subtitle_language: str = "hinglish"
     auto_generate_clips: bool
+    auto_publish: bool = False
     force_cpu: bool
     transcription_model: Optional[str] = None
     language: Optional[str] = None
