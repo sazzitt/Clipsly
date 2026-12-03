@@ -6,7 +6,9 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.app.core.config import settings
 from backend.app.models.clip import Clip
+from backend.app.models.setting import ApplicationSetting
 from backend.app.models.subtitle_event import SubtitleEvent
 from backend.app.models.subtitle_track import SubtitleTrack
 from backend.app.models.transcript import Transcript
@@ -21,6 +23,11 @@ from backend.app.services.subtitles.schemas import (
 from backend.app.services.subtitles.timing_engine import (
     chunk_words_into_events,
     interpolate_missing_word_timestamps,
+)
+from backend.app.services.subtitles.transliteration import (
+    SUBTITLE_LANGUAGE_HINGLISH,
+    normalize_subtitle_language,
+    transform_caption_events_for_language,
 )
 from backend.app.services.subtitles.validators import (
     validate_caption_events,
@@ -151,6 +158,8 @@ def generate_caption_events_for_clip(
     clip_end_ms: int,
     max_words_per_line: int = 4,
     max_chars_per_line: int = 28,
+    target_language: str = SUBTITLE_LANGUAGE_HINGLISH,
+    source_language: Optional[str] = None,
 ) -> List[CaptionEventData]:
     """Transforms raw transcript segments into clean, bounded, clip-relative caption events."""
     clip_duration_ms = clip_end_ms - clip_start_ms
@@ -169,8 +178,28 @@ def generate_caption_events_for_clip(
         max_chars_per_line=max_chars_per_line,
     )
 
+    events = transform_caption_events_for_language(
+        events=events,
+        target_language=target_language,
+        source_language=source_language,
+    )
+
     validate_caption_events(events, clip_duration_ms)
     return events
+
+
+async def resolve_default_subtitle_language(session: AsyncSession) -> str:
+    """Resolves persistent default subtitle language preference from settings, falling back to 'hinglish'."""
+    try:
+        setting_row = await session.get(ApplicationSetting, "subtitle.default_language")
+        if setting_row and setting_row.value:
+            return normalize_subtitle_language(setting_row.value, default=SUBTITLE_LANGUAGE_HINGLISH)
+    except Exception:
+        pass
+    return normalize_subtitle_language(
+        getattr(settings, "DEFAULT_SUBTITLE_LANGUAGE", SUBTITLE_LANGUAGE_HINGLISH),
+        default=SUBTITLE_LANGUAGE_HINGLISH,
+    )
 
 
 async def create_subtitle_track_for_clip(
@@ -201,16 +230,7 @@ async def create_subtitle_track_for_clip(
     if not transcript:
         raise ValueError(f"No completed active transcript found for video '{clip.video_id}'.")
 
-    # 3. Generate clip-relative caption events
-    events_data = generate_caption_events_for_clip(
-        segments=transcript.segments,
-        clip_start_ms=clip.start_ms,
-        clip_end_ms=clip.end_ms,
-        max_words_per_line=request.max_words_per_line,
-        max_chars_per_line=request.max_chars_per_line,
-    )
-
-    # 4. Preserve styling/enabled configuration from previous active track, then deactivate it
+    # 3. Preserve styling/enabled/language configuration from previous active track when omitted
     prev_track_stmt = select(SubtitleTrack).where(
         SubtitleTrack.clip_id == clip_id,
         SubtitleTrack.is_active == True,
@@ -222,6 +242,24 @@ async def create_subtitle_track_for_clip(
         request.preset_name
         if "preset_name" in request.model_fields_set and request.preset_name
         else (prev_track.preset_name if prev_track is not None else request.preset_name)
+    )
+
+    if "language" in request.model_fields_set and request.language:
+        target_language = normalize_subtitle_language(request.language, default=SUBTITLE_LANGUAGE_HINGLISH)
+    elif prev_track is not None and prev_track.language:
+        target_language = normalize_subtitle_language(prev_track.language, default=SUBTITLE_LANGUAGE_HINGLISH)
+    else:
+        target_language = await resolve_default_subtitle_language(session)
+
+    # 4. Generate clip-relative caption events in requested language (preserving word timestamps)
+    events_data = generate_caption_events_for_clip(
+        segments=transcript.segments,
+        clip_start_ms=clip.start_ms,
+        clip_end_ms=clip.end_ms,
+        max_words_per_line=request.max_words_per_line,
+        max_chars_per_line=request.max_chars_per_line,
+        target_language=target_language,
+        source_language=transcript.language,
     )
 
     stmt_deactivate = (
@@ -240,14 +278,15 @@ async def create_subtitle_track_for_clip(
         preset_name=preserved_preset,
         is_enabled=preserved_enabled,
         is_active=True,
-        language=transcript.language or "en",
+        language=target_language,
+        source_language=transcript.language or "en",
         ass_file_path=None,
         compile_status="DRAFT",
         custom_style_overrides=preserved_overrides,
     )
     session.add(track)
 
-    # 6. Create SubtitleEvents
+    # 6. Create SubtitleEvents (preserving original_text & needs_review metadata)
     db_events: List[SubtitleEvent] = []
     for ev in events_data:
         words_dicts = [w.model_dump() for w in ev.words]
@@ -258,9 +297,12 @@ async def create_subtitle_track_for_clip(
             start_ms=ev.start_ms,
             end_ms=ev.end_ms,
             text=ev.text,
+            original_text=ev.original_text or ev.text,
             words_json=json.dumps(words_dicts, ensure_ascii=False),
             style_name=ev.style_name,
             is_modified=False,
+            needs_review=ev.needs_review,
+            review_reason=ev.review_reason,
         )
         session.add(db_event)
         db_events.append(db_event)

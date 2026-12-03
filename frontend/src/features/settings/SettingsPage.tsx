@@ -12,6 +12,9 @@ export const SettingsPage: React.FC = () => {
   const { health } = useBackendHealth();
   const [defaultWhisperModel, setDefaultWhisperModel] = useState<string>("base");
   const [cudaEnabled, setCudaEnabled] = useState<boolean | null>(null);
+  const [defaultSubtitleLanguage, setDefaultSubtitleLanguage] = useState<string>("hinglish");
+  const [savingSubtitleLang, setSavingSubtitleLang] = useState<boolean>(false);
+  const [subtitleLangSavedMsg, setSubtitleLangSavedMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -28,8 +31,38 @@ export const SettingsPage: React.FC = () => {
       .catch(() => {
         // Keep safe local defaults if backend is offline or stubbed in unit tests
       });
+    if (typeof api.subtitles?.getLanguages === "function") {
+      api.subtitles
+        .getLanguages(controller.signal)
+        .then((res) => {
+          if (res?.default_language) {
+            setDefaultSubtitleLanguage(res.default_language);
+          }
+        })
+        .catch(() => {});
+    }
     return () => controller.abort();
   }, []);
+
+  const handleSubtitleLanguageChange = async (nextLang: string) => {
+    setDefaultSubtitleLanguage(nextLang);
+    setSubtitleLangSavedMsg(null);
+    if (typeof api.system?.updateSetting !== "function") return;
+    setSavingSubtitleLang(true);
+    try {
+      await api.system.updateSetting({
+        key: "subtitle.default_language",
+        value: nextLang,
+        category: "SUBTITLES",
+        description: "Default subtitle output language (hinglish, english, hindi, auto)",
+      });
+      setSubtitleLangSavedMsg("Saved as workstation default.");
+    } catch {
+      setSubtitleLangSavedMsg("Failed to persist setting.");
+    } finally {
+      setSavingSubtitleLang(false);
+    }
+  };
 
   return (
     <PageContainer
@@ -178,6 +211,47 @@ export const SettingsPage: React.FC = () => {
                 <p className="text-muted-foreground mt-0.5">
                   Optimized for the 4GB VRAM ceiling with Silero VAD filtering enabled and automatic CPU fallback.
                 </p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <Card data-testid="settings-subtitle-language-card">
+            <CardHeader>
+              <CardTitle className="text-sm">Subtitle Language Defaults</CardTitle>
+              <CardDescription>
+                Default script and language output for AI Auto Clips and Studio subtitle generation.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3 text-xs">
+              <div className="space-y-1.5 max-w-md">
+                <label
+                  htmlFor="settings-default-subtitle-lang"
+                  className="text-xs font-medium text-foreground block"
+                >
+                  Default Subtitle Language Mode
+                </label>
+                <select
+                  id="settings-default-subtitle-lang"
+                  data-testid="settings-subtitle-language-select"
+                  value={defaultSubtitleLanguage}
+                  disabled={savingSubtitleLang}
+                  onChange={(e) => handleSubtitleLanguageChange(e.target.value)}
+                  className="w-full h-9 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="hinglish">Hinglish (Roman Script) — Default</option>
+                  <option value="english">English</option>
+                  <option value="hindi">Hindi (Devanagari)</option>
+                  <option value="auto">Auto Detect</option>
+                </select>
+                <p className="text-[11px] text-muted-foreground">
+                  Hinglish keeps English words in English and transliterates Hindi speech into natural Roman script.
+                  Original speech transcripts are always stored separately without alteration.
+                </p>
+                {subtitleLangSavedMsg && (
+                  <p className="text-[11px] text-emerald-400 font-medium" data-testid="settings-subtitle-lang-status">
+                    {subtitleLangSavedMsg}
+                  </p>
+                )}
               </div>
             </CardContent>
           </Card>

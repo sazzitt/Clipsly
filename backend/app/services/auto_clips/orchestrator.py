@@ -320,6 +320,7 @@ async def _execute_batch_items(
 
         use_force_cpu = batch.force_cpu if force_cpu_override is None else force_cpu_override
         subtitle_enabled = batch.subtitle_enabled
+        subtitle_language = getattr(batch, "subtitle_language", None) or "hinglish"
 
         if target_item_ids is not None:
             id_set = set(target_item_ids)
@@ -481,11 +482,12 @@ async def _execute_batch_items(
                         min(99.0, base_pct + ((98.0 - progress_start) / max(1, total_todo)) * 0.7),
                     )
                     preset_id = (refreshed_item.subtitle_preset or DEFAULT_PRESET_ID).upper()
+                    eff_sub_lang = getattr(batch_obj, "subtitle_language", None) or subtitle_language or "hinglish"
                     try:
                         track = await create_subtitle_track_for_clip(
                             session=session,
                             clip_id=refreshed_clip.id,
-                            request=SubtitleGenerateRequest(preset_name=preset_id),
+                            request=SubtitleGenerateRequest(preset_name=preset_id, language=eff_sub_lang),
                         )
                         refreshed_clip.subtitle_enabled = True
                         refreshed_clip.subtitle_style_preset = preset_id
@@ -655,11 +657,14 @@ async def run_auto_clip_batch(
             tx_job_id = await _create_child_job(video_id, "TRANSCRIPTION", "Running Faster-Whisper transcription")
             _batch_active_child[batch_id] = ("TRANSCRIPTION", tx_job_id)
             try:
+                tx_lang_hint = req.language or (
+                    "hinglish" if (req.subtitle_language or "hinglish") == "english" else req.subtitle_language
+                )
                 await transcribe_audio_pipeline(
                     video_id=video_id,
                     job_id=tx_job_id,
                     model_name=req.model_name,
-                    language=req.language,
+                    language=tx_lang_hint,
                     force_retranscribe=req.force_retranscribe,
                 )
             finally:

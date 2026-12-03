@@ -41,9 +41,12 @@ class CaptionEventData(BaseModel):
     start_ms: int = Field(ge=0)
     end_ms: int = Field(gt=0)
     text: str
+    original_text: Optional[str] = None
     words: List[NormalizedWord]
     style_name: str = "Default"
     is_modified: bool = False
+    needs_review: bool = False
+    review_reason: Optional[str] = None
 
     model_config = ConfigDict(extra="ignore")
 
@@ -61,6 +64,11 @@ class CaptionEventData(BaseModel):
 class SubtitleGenerateRequest(BaseModel):
     """Request payload to generate a subtitle track for a clip."""
     preset_name: str = Field(default="KARAOKE_AMBER", max_length=64)
+    language: Optional[str] = Field(
+        default=None,
+        max_length=32,
+        description="Subtitle output language: 'hinglish' (default), 'english', 'hindi', or 'auto'.",
+    )
     max_words_per_line: int = Field(default=4, ge=1, le=10)
     max_chars_per_line: int = Field(default=28, ge=10, le=80)
     force_realign: bool = False
@@ -73,9 +81,12 @@ class SubtitleEventResponse(BaseModel):
     start_ms: int
     end_ms: int
     text: str
+    original_text: Optional[str] = None
     words: List[NormalizedWord]
     style_name: str
     is_modified: bool
+    needs_review: bool = False
+    review_reason: Optional[str] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -89,6 +100,8 @@ class SubtitleTrackResponse(BaseModel):
     is_enabled: bool
     is_active: bool
     language: str
+    source_language: Optional[str] = None
+    needs_review_count: int = 0
     ass_file_path: Optional[str] = None
     compile_status: str
     custom_style_overrides: Optional[Dict[str, Any]] = None
@@ -116,6 +129,7 @@ class SubtitleEventUpdateRequest(BaseModel):
     end_ms: Optional[int] = Field(None, gt=0)
     style_name: Optional[str] = Field(None, max_length=64)
     words: Optional[List[NormalizedWord]] = None
+    needs_review: Optional[bool] = None
 
 
 class SubtitleEventSplitRequest(BaseModel):
@@ -139,6 +153,7 @@ class SubtitleEventBatchItem(BaseModel):
     text: str = Field(..., min_length=1, max_length=500)
     style_name: Optional[str] = "Default"
     words: Optional[List[NormalizedWord]] = None
+    needs_review: Optional[bool] = None
 
 
 class SubtitleEventsBatchUpdateRequest(BaseModel):

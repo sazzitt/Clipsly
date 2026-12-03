@@ -38,6 +38,11 @@ START_TIME = time.time()
 DEFAULT_SETTINGS: Dict[str, Dict[str, str]] = {
     "transcription.default_model": {"value": "small", "category": "AI", "description": "Faster-Whisper model size"},
     "transcription.compute_type": {"value": "float16", "category": "AI", "description": "Precision quantization"},
+    "subtitle.default_language": {
+        "value": "hinglish",
+        "category": "SUBTITLES",
+        "description": "Default subtitle output language (hinglish, english, hindi, auto)",
+    },
     "highlight.min_duration_s": {"value": "30", "category": "AI", "description": "Minimum highlight length in seconds"},
     "highlight.max_duration_s": {"value": "60", "category": "AI", "description": "Maximum highlight length in seconds"},
     "highlight.external_api_key": {"value": "", "category": "AI", "description": "Optional external AI key"},

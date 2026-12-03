@@ -623,15 +623,32 @@ export interface SubtitleWord {
   confidence?: number;
 }
 
+export type SubtitleLanguageMode = "hinglish" | "english" | "hindi" | "auto";
+
+export interface SubtitleLanguageOption {
+  id: SubtitleLanguageMode | string;
+  label: string;
+  description: string;
+}
+
+export interface SubtitleLanguageListResponse {
+  languages: SubtitleLanguageOption[];
+  default_language: SubtitleLanguageMode | string;
+  total: number;
+}
+
 export interface SubtitleEvent {
   id: string;
   sequence_index: number;
   start_ms: number;
   end_ms: number;
   text: string;
+  original_text?: string | null;
   words: SubtitleWord[];
   style_name: string;
   is_modified: boolean;
+  needs_review?: boolean;
+  review_reason?: string | null;
 }
 
 export interface SubtitleTrack {
@@ -641,7 +658,9 @@ export interface SubtitleTrack {
   preset_name: string;
   is_enabled: boolean;
   is_active: boolean;
-  language: string;
+  language: SubtitleLanguageMode | string;
+  source_language?: string | null;
+  needs_review_count?: number;
   ass_file_path?: string | null;
   compile_status: string;
   custom_style_overrides?: Record<string, unknown> | null;
@@ -702,6 +721,7 @@ export interface AiAutoClipRunRequest {
   conversion_mode?: ConversionMode;
   subtitle_enabled?: boolean;
   subtitle_preset?: string;
+  subtitle_language?: SubtitleLanguageMode | string;
   auto_generate_clips?: boolean;
   force_cpu?: boolean;
   force_redetect?: boolean;
@@ -720,6 +740,7 @@ export interface AiAutoClipBatchActionRequest {
   conversion_mode?: ConversionMode;
   subtitle_enabled?: boolean;
   subtitle_preset?: string;
+  subtitle_language?: SubtitleLanguageMode | string;
   force_cpu?: boolean;
 }
 
@@ -762,6 +783,7 @@ export interface AiAutoClipBatch {
   conversion_mode: ConversionMode;
   subtitle_enabled: boolean;
   subtitle_style_preset: string;
+  subtitle_language?: SubtitleLanguageMode | string;
   auto_generate_clips: boolean;
   force_cpu: boolean;
   transcription_model?: string | null;

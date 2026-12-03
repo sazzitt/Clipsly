@@ -22,6 +22,10 @@ class AiAutoClipRunRequest(BaseModel):
     conversion_mode: str = Field(default="BLUR_PAD", description="BLUR_PAD, CROP_CENTER, or FIT_LETTERBOX")
     subtitle_enabled: bool = Field(default=True, description="Automatically generate clip subtitles")
     subtitle_preset: str = Field(default=DEFAULT_PRESET_ID, description="Subtitle visual preset identifier")
+    subtitle_language: Optional[str] = Field(
+        default=None,
+        description="Subtitle output language ('hinglish' default, 'english', 'hindi', 'auto')",
+    )
     auto_generate_clips: bool = Field(
         default=True,
         description="When true, automatically renders top candidates into vertical clips + subtitles; when false, stops at candidates ready for manual selection",
@@ -47,6 +51,7 @@ class AiAutoClipBatchActionRequest(BaseModel):
     conversion_mode: Optional[str] = None
     subtitle_enabled: Optional[bool] = None
     subtitle_preset: Optional[str] = None
+    subtitle_language: Optional[str] = None
     force_cpu: Optional[bool] = None
 
 
@@ -93,6 +98,7 @@ class AiAutoClipBatchResponse(BaseModel):
     conversion_mode: str
     subtitle_enabled: bool
     subtitle_style_preset: str
+    subtitle_language: str = "hinglish"
     auto_generate_clips: bool
     force_cpu: bool
     transcription_model: Optional[str] = None

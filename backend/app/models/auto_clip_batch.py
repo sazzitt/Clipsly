@@ -31,6 +31,7 @@ class AutoClipBatch(Base, TimestampMixin):
     conversion_mode: Mapped[str] = mapped_column(String(32), nullable=False, default="BLUR_PAD")
     subtitle_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     subtitle_style_preset: Mapped[str] = mapped_column(String(64), nullable=False, default="KARAOKE_AMBER")
+    subtitle_language: Mapped[str] = mapped_column(String(16), nullable=False, default="hinglish")
     auto_generate_clips: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     force_cpu: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     transcription_model: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)

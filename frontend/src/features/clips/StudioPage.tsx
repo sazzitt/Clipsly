@@ -63,6 +63,7 @@ export const StudioPage: React.FC = () => {
   const [activeJob, setActiveJob] = useState<ProcessingJob | null>(null);
   const [isCancelling, setIsCancelling] = useState<boolean>(false);
   const [isGeneratingSubtitles, setIsGeneratingSubtitles] = useState<boolean>(false);
+  const [selectedSubtitleLanguage, setSelectedSubtitleLanguage] = useState<string>("hinglish");
 
   // Subtitle burn-in & MP4 export tracking
   const [activeExport, setActiveExport] = useState<ExportJob | null>(null);
@@ -121,6 +122,29 @@ export const StudioPage: React.FC = () => {
     clipDurationMs: clip?.duration_ms || 10000,
   });
   const { reloadTrack, setCurrentTimeMs } = subtitles;
+
+  useEffect(() => {
+    if (subtitles.track?.language) {
+      setSelectedSubtitleLanguage(subtitles.track.language);
+    }
+  }, [subtitles.track?.language]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    if (!subtitles.track && typeof api.subtitles?.getLanguages === "function") {
+      api.subtitles
+        .getLanguages(controller.signal)
+        .then((res) => {
+          if (res?.default_language) {
+            setSelectedSubtitleLanguage(res.default_language);
+          }
+        })
+        .catch(() => {
+          // Keep safe Hinglish default
+        });
+    }
+    return () => controller.abort();
+  }, [subtitles.track]);
 
   const fetchClip = useCallback(async () => {
     if (!clipId) return;
@@ -397,6 +421,7 @@ export const StudioPage: React.FC = () => {
           subtitles.track?.preset_name ||
           clip.subtitle_style_preset ||
           "KARAOKE_AMBER",
+        language: selectedSubtitleLanguage,
       });
       await reloadTrack();
       toast({
@@ -1185,7 +1210,28 @@ export const StudioPage: React.FC = () => {
                     Generate clip-relative word-level captions from the source transcript.
                   </CardDescription>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-2.5">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="studio-subtitle-language-empty"
+                      className="text-[11px] font-medium text-muted-foreground block"
+                    >
+                      Subtitle Language
+                    </label>
+                    <select
+                      id="studio-subtitle-language-empty"
+                      data-testid="studio-subtitle-language-select"
+                      value={selectedSubtitleLanguage}
+                      onChange={(e) => setSelectedSubtitleLanguage(e.target.value)}
+                      disabled={isGeneratingSubtitles}
+                      className="w-full h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
+                    >
+                      <option value="hinglish">Hinglish (Roman Script) — Default</option>
+                      <option value="english">English</option>
+                      <option value="hindi">Hindi (Devanagari)</option>
+                      <option value="auto">Auto Detect</option>
+                    </select>
+                  </div>
                   <Button
                     type="button"
                     size="sm"
@@ -1208,23 +1254,60 @@ export const StudioPage: React.FC = () => {
             )}
 
             {clip.status === "COMPLETED" && subtitles.track && (
-              <div className="flex items-center justify-end">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => handleGenerateOrResyncSubtitles(true)}
-                  disabled={isGeneratingSubtitles || isClipBusy}
-                  className="h-7 px-2.5 text-[11px] gap-1.5 text-zinc-400 hover:text-foreground"
-                  data-testid="resync-subtitles-btn"
-                >
-                  {isGeneratingSubtitles ? (
-                    <Loader2 className="h-3 w-3 animate-spin" />
-                  ) : (
-                    <RefreshCw className="h-3 w-3" />
-                  )}
-                  <span>Re-Sync Subtitles from Transcript</span>
-                </Button>
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-card/50 px-2.5 py-1.5">
+                  <div className="flex items-center gap-2">
+                    <Badge
+                      variant="outline"
+                      className="text-[10px] font-mono uppercase bg-primary/10 text-primary border-primary/30"
+                      data-testid="studio-subtitle-language-badge"
+                    >
+                      {subtitles.track.language || "hinglish"}
+                    </Badge>
+                    <select
+                      aria-label="Subtitle output language"
+                      data-testid="studio-subtitle-language-select"
+                      value={selectedSubtitleLanguage}
+                      onChange={(e) => setSelectedSubtitleLanguage(e.target.value)}
+                      disabled={isGeneratingSubtitles || isClipBusy}
+                      className="h-7 rounded border border-border bg-background px-2 text-[11px] text-foreground"
+                    >
+                      <option value="hinglish">Hinglish (Roman)</option>
+                      <option value="english">English</option>
+                      <option value="hindi">Hindi (Devanagari)</option>
+                      <option value="auto">Auto Detect</option>
+                    </select>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => handleGenerateOrResyncSubtitles(true)}
+                    disabled={isGeneratingSubtitles || isClipBusy}
+                    className="h-7 px-2.5 text-[11px] gap-1.5 text-zinc-400 hover:text-foreground"
+                    data-testid="resync-subtitles-btn"
+                  >
+                    {isGeneratingSubtitles ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3 w-3" />
+                    )}
+                    <span>Re-Sync Subtitles from Transcript</span>
+                  </Button>
+                </div>
+
+                {subtitles.events.some((ev) => ev.needs_review) && (
+                  <div
+                    className="p-2.5 rounded-lg border border-amber-500/35 bg-amber-500/10 text-amber-300 text-[11px] flex items-start gap-2"
+                    data-testid="studio-subtitles-needs-review-alert"
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    <span>
+                      {subtitles.events.filter((ev) => ev.needs_review).length} caption line(s) flagged for review
+                      due to uncertain transliteration or translation. Select flagged blocks below to verify.
+                    </span>
+                  </div>
+                )}
               </div>
             )}
 

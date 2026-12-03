@@ -394,6 +394,8 @@ export const TranscriptionPanel: React.FC<TranscriptionPanelProps> = ({
               data-testid="language-select"
             >
               <option value="">Auto-Detect Language</option>
+              <option value="hinglish">Hinglish (Hindi + English Code-Switched)</option>
+              <option value="hi">Hindi (hi)</option>
               <option value="en">English (en)</option>
               <option value="es">Spanish (es)</option>
               <option value="fr">French (fr)</option>
@@ -402,7 +404,6 @@ export const TranscriptionPanel: React.FC<TranscriptionPanelProps> = ({
               <option value="pt">Portuguese (pt)</option>
               <option value="ja">Japanese (ja)</option>
               <option value="zh">Chinese (zh)</option>
-              <option value="hi">Hindi (hi)</option>
               <option value="ko">Korean (ko)</option>
               <option value="ru">Russian (ru)</option>
             </select>

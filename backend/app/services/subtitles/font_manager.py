@@ -19,21 +19,49 @@ from pydantic import BaseModel, Field
 
 logger = logging.getLogger("clipsly.subtitles.font_manager")
 
-# Standard Fallback Chain for Windows / libass
+# Standard Fallback Chain for Windows / libass (Latin + Devanagari support)
 DEFAULT_FALLBACK_CHAIN = [
     "Montserrat",
     "Arial",
     "Segoe UI",
+    "Nirmala UI",
     "Tahoma",
     "DejaVu Sans",
     "sans-serif",
 ]
+
+# Preferred fallback chain when rendering Devanagari (Hindi / mixed Hindi-English) subtitles
+DEVANAGARI_FALLBACK_CHAIN = [
+    "Nirmala UI",
+    "Noto Sans Devanagari",
+    "Mangal",
+    "Kokila",
+    "Aparajita",
+    "Arial Unicode MS",
+    "DejaVu Sans",
+    "FreeSans",
+]
+
+DEVANAGARI_CAPABLE_FONTS = {
+    "nirmala ui",
+    "nirmala ui bold",
+    "nirmala text",
+    "noto sans devanagari",
+    "mangal",
+    "kokila",
+    "aparajita",
+    "utsaah",
+    "arial unicode ms",
+    "freesans",
+    "dejavu sans",
+}
 
 # Standard curated web-safe / system fonts to present to user in UI
 CURATED_SUBTITLE_FONTS = [
     "Montserrat",
     "Arial",
     "Segoe UI",
+    "Nirmala UI",
     "Impact",
     "Roboto",
     "Georgia",
@@ -41,6 +69,8 @@ CURATED_SUBTITLE_FONTS = [
     "Verdana",
     "Tahoma",
     "Courier New",
+    "Noto Sans Devanagari",
+    "Mangal",
 ]
 
 
@@ -84,10 +114,12 @@ class FontManager:
                         num_values = winreg.QueryInfoKey(k)[1]
                         for i in range(num_values):
                             val_name, _, _ = winreg.EnumValue(k, i)
-                            # Strip format suffixes like ' (TrueType)', ' (OpenType)'
+                            # Strip format suffixes like ' (TrueType)' and split .ttc multi-face '&' entries
                             clean_name = val_name.split(" (")[0].strip()
-                            if clean_name and clean_name.lower() not in fonts:
-                                fonts[clean_name.lower()] = clean_name
+                            for sub_name in clean_name.split(" & "):
+                                trimmed = sub_name.strip()
+                                if trimmed and trimmed.lower() not in fonts:
+                                    fonts[trimmed.lower()] = trimmed
                 except OSError:
                     pass
         except ImportError:
@@ -193,6 +225,34 @@ class FontManager:
 
         # Final ultra-safe universal default
         return ("Arial", True)
+
+    def resolve_font_for_text(
+        self,
+        font_family: Optional[str] = None,
+        sample_text: str = "",
+    ) -> Tuple[str, bool]:
+        """Resolves a font family compatible with the Unicode scripts used in sample_text.
+
+        If sample_text contains Devanagari glyphs (U+0900..U+097F) and the requested font
+        does not cover Devanagari (e.g. Impact/Montserrat/Arial), switches to the first
+        available Devanagari-capable font (e.g. Nirmala UI) to prevent tofu boxes in libass.
+        """
+        self._ensure_initialized()
+        has_dev = any("\u0900" <= ch <= "\u097f" for ch in (sample_text or ""))
+        if not has_dev:
+            return self.resolve_font_with_fallback(font_family)
+
+        if font_family and font_family.strip():
+            clean = font_family.strip().lower()
+            if clean in DEVANAGARI_CAPABLE_FONTS and clean in self._installed_fonts:
+                return (self._installed_fonts[clean], False)
+
+        for candidate in DEVANAGARI_FALLBACK_CHAIN:
+            c_low = candidate.lower()
+            if c_low in self._installed_fonts:
+                return (self._installed_fonts[c_low], True)
+
+        return ("Nirmala UI", True)
 
     def validate_font(self, font_family: str) -> FontValidationResult:
         """Validates a font family and returns its fallback resolution."""

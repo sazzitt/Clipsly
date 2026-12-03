@@ -31,6 +31,8 @@ import {
   PaginatedResponse,
   ProcessingJob,
   RootApiResponse,
+  SubtitleLanguageListResponse,
+  SubtitleLanguageMode,
   SubtitlePreset,
   SubtitleStyleConfig,
   SubtitleStyleUpdateRequest,
@@ -197,6 +199,19 @@ export const api = {
       request<Record<string, unknown>>("/system/info", { method: "GET", signal }),
     getHardware: (signal?: AbortSignal) =>
       request<SystemHardwareTelemetry>("/system/hardware", { method: "GET", signal }),
+    getSettings: (signal?: AbortSignal) =>
+      request<{
+        settings: Record<string, { value: string; category: string; description?: string; updated_at?: string | null }>;
+      }>("/system/settings", { method: "GET", signal }),
+    updateSetting: (
+      payload: { key: string; value: string; category?: string; description?: string },
+      signal?: AbortSignal
+    ) =>
+      request<{ success: boolean; setting: Record<string, unknown> }>("/system/settings", {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+        signal,
+      }),
     getDashboard: (signal?: AbortSignal) =>
       request<DashboardSummary>("/system/dashboard", { method: "GET", signal }),
   },
@@ -449,6 +464,11 @@ export const api = {
   },
 
   subtitles: {
+    getLanguages: (signal?: AbortSignal) =>
+      request<SubtitleLanguageListResponse>("/subtitles/languages", {
+        method: "GET",
+        signal,
+      }),
     getPresets: (signal?: AbortSignal) =>
       request<{ presets: SubtitlePreset[]; default_preset: string; total: number }>("/subtitles/presets", {
         method: "GET",
@@ -494,7 +514,11 @@ export const api = {
       }),
     generateTrack: (
       clipId: string,
-      payload: { preset_name?: string; max_words_per_line?: number },
+      payload: {
+        preset_name?: string;
+        language?: SubtitleLanguageMode | string;
+        max_words_per_line?: number;
+      },
       signal?: AbortSignal
     ) =>
       request<SubtitleTrack>(`/clips/${encodeURIComponent(clipId)}/subtitles/generate`, {

@@ -8,9 +8,11 @@ Provides global endpoints to:
 """
 
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Query, status
+from fastapi import APIRouter, Depends, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.api.dependencies import get_database
 from backend.app.core.exceptions import NotFoundError, ValidationError
 from backend.app.services.subtitles.font_manager import (
     FontMetadata,
@@ -22,8 +24,36 @@ from backend.app.services.subtitles.presets import (
     get_preset,
     list_presets,
 )
+from backend.app.services.subtitles.sync_service import resolve_default_subtitle_language
+from backend.app.services.subtitles.transliteration import SUBTITLE_LANGUAGE_METADATA
 
 router = APIRouter(prefix="/subtitles", tags=["Subtitles"])
+
+
+class SubtitleLanguageListResponse(BaseModel):
+    """Response listing selectable subtitle output languages and persistent workstation default."""
+    languages: List[Dict[str, str]]
+    default_language: str
+    total: int
+
+
+@router.get(
+    "/languages",
+    response_model=SubtitleLanguageListResponse,
+    status_code=status.HTTP_200_OK,
+    summary="List Supported Subtitle Languages",
+    description="Returns selectable subtitle script/language options with Hinglish (Roman Script) as default.",
+)
+async def list_subtitle_languages(
+    db: AsyncSession = Depends(get_database),
+) -> SubtitleLanguageListResponse:
+    """Returns supported subtitle output languages and the active persistent default."""
+    default_lang = await resolve_default_subtitle_language(db)
+    return SubtitleLanguageListResponse(
+        languages=SUBTITLE_LANGUAGE_METADATA,
+        default_language=default_lang,
+        total=len(SUBTITLE_LANGUAGE_METADATA),
+    )
 
 
 class FontValidateRequest(BaseModel):

@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     FORCE_CPU_TRANSCRIPTION: bool = False
     WHISPER_BEAM_SIZE: int = 5
     DEFAULT_WHISPER_LANGUAGE: str | None = None  # None = auto-detect
+    DEFAULT_SUBTITLE_LANGUAGE: str = "hinglish"
     ENABLE_WORD_TIMESTAMPS: bool = True
 
     # Long-Audio Streaming Chunking (videos up to 2h / 7200s)

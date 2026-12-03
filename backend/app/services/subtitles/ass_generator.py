@@ -27,6 +27,7 @@ from backend.app.services.subtitles.ass_timing import (
 )
 from backend.app.services.subtitles.font_manager import font_manager
 from backend.app.services.subtitles.presets import resolve_style
+from backend.app.services.subtitles.transliteration import contains_devanagari
 
 logger = logging.getLogger("clipsly.subtitles.ass_generator")
 
@@ -275,8 +276,12 @@ def generate_ass_document(
         custom_overrides=effective_overrides,
     )
 
-    # Resolve font family against system availability with fallback
-    resolved_font, _ = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+    # Resolve font family against system availability and script coverage (Latin + Devanagari)
+    sample_text = " ".join(getattr(e, "text", "") or "" for e in (track.events or []))
+    resolved_font, _ = font_manager.resolve_font_for_text(
+        resolved_style.font_family,
+        sample_text=sample_text,
+    )
 
     # 3. V4+ Styles Section
     styles_section = build_v4_styles_section(
@@ -295,7 +300,9 @@ def generate_ass_document(
         margin_l=resolved_style.margin_l,
         margin_r=resolved_style.margin_r,
         margin_v=resolved_style.margin_v,
-        spacing=resolved_style.spacing,
+        # Libass splits glyphs individually when Spacing > 0, breaking HarfBuzz
+        # Devanagari matra/conjunct shaping with dotted circles (`◌`).
+        spacing=0.0 if contains_devanagari(sample_text) else resolved_style.spacing,
         border_style=resolved_style.border_style,
     )
 

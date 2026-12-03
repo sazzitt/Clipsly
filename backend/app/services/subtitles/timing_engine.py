@@ -3,7 +3,7 @@ from typing import List, Optional
 from backend.app.services.subtitles.schemas import CaptionEventData, NormalizedWord
 
 
-TERMINAL_PUNCTUATION = (".", "?", "!", "...", "—", ":")
+TERMINAL_PUNCTUATION = (".", "?", "!", "...", "—", ":", "।", "॥")
 
 
 def interpolate_missing_word_timestamps(

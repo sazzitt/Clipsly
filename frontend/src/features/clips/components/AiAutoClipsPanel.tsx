@@ -27,6 +27,7 @@ import {
   AiAutoClipItem,
   AutoClipDurationPreset,
   ConversionMode,
+  SubtitleLanguageMode,
 } from "../../../types/api";
 
 export interface AiAutoClipsPanelProps {
@@ -58,6 +59,13 @@ const SUBTITLE_PRESETS: Array<{ value: string; label: string }> = [
   { value: "MINIMAL", label: "Minimal" },
   { value: "PODCAST", label: "Podcast" },
   { value: "CINEMATIC", label: "Cinematic" },
+];
+
+const SUBTITLE_LANGUAGES: Array<{ value: SubtitleLanguageMode; label: string }> = [
+  { value: "hinglish", label: "Hinglish (Roman Script) — Default" },
+  { value: "english", label: "English" },
+  { value: "hindi", label: "Hindi (Devanagari)" },
+  { value: "auto", label: "Auto Detect" },
 ];
 
 const ACTIVE_BATCH_STATES = new Set(["QUEUED", "ANALYZING", "TRANSCRIBING", "DETECTING", "GENERATING"]);
@@ -111,6 +119,7 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
   const [minScore, setMinScore] = useState<number>(50);
   const [conversionMode, setConversionMode] = useState<ConversionMode>("BLUR_PAD");
   const [subtitlePreset, setSubtitlePreset] = useState<string>("KARAOKE_AMBER");
+  const [subtitleLanguage, setSubtitleLanguage] = useState<SubtitleLanguageMode>("hinglish");
   const [subtitleEnabled, setSubtitleEnabled] = useState<boolean>(true);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(false);
 
@@ -144,6 +153,18 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
   useEffect(() => {
     const controller = new AbortController();
     fetchLatestBatch(controller.signal);
+    if (typeof api.subtitles?.getLanguages === "function") {
+      api.subtitles
+        .getLanguages(controller.signal)
+        .then((res) => {
+          if (res?.default_language) {
+            setSubtitleLanguage(res.default_language as SubtitleLanguageMode);
+          }
+        })
+        .catch(() => {
+          // Keep safe Hinglish default if mocked or unreachable
+        });
+    }
     return () => controller.abort();
   }, [fetchLatestBatch]);
 
@@ -196,6 +217,7 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
         conversion_mode: conversionMode,
         subtitle_enabled: subtitleEnabled,
         subtitle_preset: subtitlePreset,
+        subtitle_language: subtitleLanguage,
         auto_generate_clips: autoGenerateClips,
         force_redetect: true,
       });
@@ -369,7 +391,7 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
           )}
 
           {/* Core One-Click Preferences */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
             <div className="space-y-1.5">
               <label htmlFor="ai-clip-count" className="text-[11px] font-medium text-muted-foreground block">
                 Desired Clips
@@ -445,6 +467,26 @@ export const AiAutoClipsPanel: React.FC<AiAutoClipsPanelProps> = ({
                 {SUBTITLE_PRESETS.map((p) => (
                   <option key={p.value} value={p.value}>
                     {p.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label htmlFor="ai-subtitle-language" className="text-[11px] font-medium text-muted-foreground block">
+                Subtitle Language
+              </label>
+              <select
+                id="ai-subtitle-language"
+                data-testid="ai-subtitle-language-select"
+                value={subtitleLanguage}
+                onChange={(e) => setSubtitleLanguage(e.target.value as SubtitleLanguageMode)}
+                disabled={isBatchActive || !subtitleEnabled}
+                className="w-full h-9 rounded-md border border-border bg-background px-2.5 text-xs text-foreground disabled:opacity-50"
+              >
+                {SUBTITLE_LANGUAGES.map((lang) => (
+                  <option key={lang.value} value={lang.value}>
+                    {lang.label}
                   </option>
                 ))}
               </select>

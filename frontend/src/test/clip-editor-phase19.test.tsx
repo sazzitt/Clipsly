@@ -413,7 +413,10 @@ describe("Phase 19: Clip Editor, Preview & Export Workstation", () => {
     fireEvent.click(genBtn);
 
     await waitFor(() => {
-      expect(genTrackSpy).toHaveBeenCalledWith("clip-p19-1", { preset_name: "KARAOKE_AMBER" });
+      expect(genTrackSpy).toHaveBeenCalledWith(
+        "clip-p19-1",
+        expect.objectContaining({ preset_name: "KARAOKE_AMBER", language: "hinglish" })
+      );
       expect(screen.getByTestId("timeline-event-ev-p19-1")).toBeInTheDocument();
     });
   });
@@ -686,7 +689,10 @@ describe("Phase 19: Clip Editor, Preview & Export Workstation", () => {
 
     fireEvent.click(screen.getByTestId("resync-subtitles-btn"));
     await waitFor(() => {
-      expect(genTrackSpy).toHaveBeenCalledWith("clip-p19-1", { preset_name: "BOLD" });
+      expect(genTrackSpy).toHaveBeenCalledWith(
+        "clip-p19-1",
+        expect.objectContaining({ preset_name: "BOLD" })
+      );
     });
   });
 

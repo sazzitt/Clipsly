@@ -1020,6 +1020,7 @@ async def delete_clip(
 
 def _serialize_subtitle_track(track: SubtitleTrack) -> Dict[str, Any]:
     events_data = []
+    needs_review_count = 0
     if track.events:
         for ev in track.events:
             words = []
@@ -1028,15 +1029,21 @@ def _serialize_subtitle_track(track: SubtitleTrack) -> Dict[str, Any]:
                     words = json.loads(ev.words_json)
                 except Exception:
                     words = []
+            ev_review = bool(getattr(ev, "needs_review", False))
+            if ev_review:
+                needs_review_count += 1
             events_data.append({
                 "id": ev.id,
                 "sequence_index": ev.sequence_index,
                 "start_ms": ev.start_ms,
                 "end_ms": ev.end_ms,
                 "text": ev.text,
+                "original_text": getattr(ev, "original_text", None),
                 "words": words,
                 "style_name": ev.style_name,
                 "is_modified": ev.is_modified,
+                "needs_review": ev_review,
+                "review_reason": getattr(ev, "review_reason", None),
             })
     overrides = None
     if track.custom_style_overrides:
@@ -1053,6 +1060,8 @@ def _serialize_subtitle_track(track: SubtitleTrack) -> Dict[str, Any]:
         "is_enabled": track.is_enabled,
         "is_active": track.is_active,
         "language": track.language,
+        "source_language": getattr(track, "source_language", None),
+        "needs_review_count": needs_review_count,
         "ass_file_path": _format_public_storage_path(track.ass_file_path, fallback_filename=f"{track.clip_id}.ass"),
         "compile_status": track.compile_status,
         "custom_style_overrides": overrides,
@@ -1186,7 +1195,8 @@ async def get_clip_subtitle_style(
         raise NotFoundError(f"No active subtitle track found for clip '{clip_id}'. Please generate subtitles first.")
 
     resolved_style = resolve_style(preset_name=track.preset_name, custom_overrides=track.custom_style_overrides)
-    resolved_font, is_fallback = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+    sample_text = " ".join(e.text for e in (track.events or []))
+    resolved_font, is_fallback = font_manager.resolve_font_for_text(resolved_style.font_family, sample_text)
 
     overrides = None
     if track.custom_style_overrides:
@@ -1261,7 +1271,8 @@ async def update_clip_subtitle_style(
 
     # 4. Return resolved configuration
     resolved_style = resolve_style(preset_name=track.preset_name, custom_overrides=track.custom_style_overrides)
-    resolved_font, is_fallback = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+    sample_text = " ".join(e.text for e in (track.events or []))
+    resolved_font, is_fallback = font_manager.resolve_font_for_text(resolved_style.font_family, sample_text)
 
     overrides = None
     if track.custom_style_overrides:
@@ -1316,7 +1327,8 @@ async def reset_clip_subtitle_style(
         )
 
     resolved_style = resolve_style(preset_name=track.preset_name, custom_overrides=None)
-    resolved_font, is_fallback = font_manager.resolve_font_with_fallback(resolved_style.font_family)
+    sample_text = " ".join(e.text for e in (track.events or []))
+    resolved_font, is_fallback = font_manager.resolve_font_for_text(resolved_style.font_family, sample_text)
 
     return SubtitleStyleConfigResponse(
         clip_id=clip_id,
@@ -1447,6 +1459,7 @@ async def update_clip_subtitle_event(
             end_ms=payload.end_ms,
             style_name=payload.style_name,
             words=payload.words,
+            needs_review=payload.needs_review,
             recompile=True,
         )
         return _serialize_subtitle_track(track)

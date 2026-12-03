@@ -207,6 +207,37 @@ async def _commit_with_ass_recompilation(
     return fresh_track
 
 
+def _remap_words_preserving_timestamps(
+    existing_words_json: Optional[str],
+    new_text: str,
+    start_ms: int,
+    end_ms: int,
+) -> List[Dict[str, Any]]:
+    """Preserves original per-word timestamps when word count matches after manual edit; falls back to interpolation."""
+    tokens = new_text.strip().split()
+    if existing_words_json and existing_words_json.strip():
+        try:
+            old_words = json.loads(existing_words_json)
+            if isinstance(old_words, list) and len(old_words) == len(tokens) and len(tokens) > 0:
+                preserved: List[Dict[str, Any]] = []
+                valid_order = True
+                for idx, (ow, tok) in enumerate(zip(old_words, tokens)):
+                    ws = int(ow.get("start_ms", start_ms))
+                    we = int(ow.get("end_ms", end_ms))
+                    if ws < start_ms or we > end_ms or we <= ws or (idx > 0 and ws < preserved[-1]["end_ms"]):
+                        valid_order = False
+                        break
+                    item_dict: Dict[str, Any] = {"text": tok, "start_ms": ws, "end_ms": we}
+                    if ow.get("confidence") is not None:
+                        item_dict["confidence"] = ow["confidence"]
+                    preserved.append(item_dict)
+                if valid_order:
+                    return preserved
+        except Exception:
+            pass
+    return interpolate_words_for_text(new_text, start_ms, end_ms)
+
+
 async def update_subtitle_event(
     session: AsyncSession,
     clip_id: str,
@@ -216,6 +247,7 @@ async def update_subtitle_event(
     end_ms: Optional[int] = None,
     style_name: Optional[str] = None,
     words: Optional[List[NormalizedWord]] = None,
+    needs_review: Optional[bool] = None,
     recompile: bool = True,
 ) -> tuple[SubtitleTrack, SubtitleEvent]:
     """Updates text, timing, or style for an existing subtitle event."""
@@ -251,15 +283,25 @@ async def update_subtitle_event(
     # Check non-overlap against all other events
     _validate_no_overlaps(track.events)
 
-    # 2. Word timing synchronization
+    # 2. Word timing synchronization (preserve existing word timestamps on manual text fix when aligned)
     if words is not None:
         words_dicts = [w.model_dump() for w in words]
         target_ev.words_json = json.dumps(words_dicts, ensure_ascii=False)
-    elif text_changed or timing_changed:
+    elif text_changed and not timing_changed:
+        remapped = _remap_words_preserving_timestamps(target_ev.words_json, target_ev.text, new_start, new_end)
+        target_ev.words_json = json.dumps(remapped, ensure_ascii=False)
+    elif timing_changed:
         interpolated = interpolate_words_for_text(target_ev.text, new_start, new_end)
         target_ev.words_json = json.dumps(interpolated, ensure_ascii=False)
 
     target_ev.is_modified = True
+    if needs_review is not None:
+        target_ev.needs_review = needs_review
+        if not needs_review:
+            target_ev.review_reason = None
+    elif text_changed:
+        target_ev.needs_review = False
+        target_ev.review_reason = None
 
     fresh_track = await _commit_with_ass_recompilation(
         session=session,
@@ -657,9 +699,9 @@ async def batch_update_subtitle_events(
         if not clean_text:
             raise ValidationError("Event text cannot be empty.")
 
-        timing_or_text_changed = (
-            new_start != ev.start_ms or new_end != ev.end_ms or clean_text != ev.text
-        )
+        timing_changed = new_start != ev.start_ms or new_end != ev.end_ms
+        text_changed = clean_text != ev.text
+        timing_or_text_changed = timing_changed or text_changed
 
         ev.start_ms = new_start
         ev.end_ms = new_end
@@ -676,12 +718,26 @@ async def batch_update_subtitle_events(
             ev.words_json = json.dumps(words_dicts, ensure_ascii=False)
             if timing_or_text_changed:
                 ev.is_modified = True
+        elif text_changed and not timing_changed:
+            ev.words_json = json.dumps(
+                _remap_words_preserving_timestamps(ev.words_json, clean_text, new_start, new_end),
+                ensure_ascii=False,
+            )
+            ev.is_modified = True
         elif timing_or_text_changed:
             ev.words_json = json.dumps(
                 interpolate_words_for_text(clean_text, new_start, new_end),
                 ensure_ascii=False,
             )
             ev.is_modified = True
+
+        if item.get("needs_review") is not None:
+            ev.needs_review = bool(item["needs_review"])
+            if not ev.needs_review:
+                ev.review_reason = None
+        elif text_changed:
+            ev.needs_review = False
+            ev.review_reason = None
 
         if replace_all:
             next_events.append(ev)

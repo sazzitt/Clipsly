@@ -1,3 +1,4 @@
+from typing import Optional
 import uuid
 from sqlalchemy import Boolean, CheckConstraint, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -19,9 +20,12 @@ class SubtitleEvent(Base, TimestampMixin):
     start_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     end_ms: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    original_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     words_json: Mapped[str] = mapped_column(Text, nullable=False)  # JSON array of normalized word timing objects
     style_name: Mapped[str] = mapped_column(String(64), nullable=False, default="Default")
     is_modified: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    needs_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    review_reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
 
     # Relationships
     track: Mapped["SubtitleTrack"] = relationship("SubtitleTrack", back_populates="events")

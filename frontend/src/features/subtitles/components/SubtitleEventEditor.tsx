@@ -291,6 +291,15 @@ export const SubtitleEventEditor: React.FC<SubtitleEventEditorProps> = ({
           <span className="text-xs text-muted-foreground font-mono">
             {(durationMs / 1000).toFixed(2)}s ({durationMs}ms)
           </span>
+          {selectedEvent.needs_review && (
+            <Badge
+              variant="outline"
+              className="text-[10px] text-amber-300 bg-amber-500/15 border-amber-500/40"
+              data-testid="subtitle-event-needs-review-badge"
+            >
+              Needs Review
+            </Badge>
+          )}
           {hasUnsavedChanges && (
             <Badge
               variant="outline"
@@ -303,6 +312,30 @@ export const SubtitleEventEditor: React.FC<SubtitleEventEditorProps> = ({
 
         {renderToolbarActions()}
       </div>
+
+      {/* Review Alert & Preserved Original Transcript Reference */}
+      {(selectedEvent.needs_review ||
+        (selectedEvent.original_text && selectedEvent.original_text !== localText)) && (
+        <div
+          className="rounded-lg border border-border/60 bg-secondary/30 px-3 py-2 space-y-1 text-[11px]"
+          data-testid="subtitle-original-transcript-ref"
+        >
+          {selectedEvent.review_reason && (
+            <div className="flex items-start gap-1.5 text-amber-300">
+              <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+              <span>{selectedEvent.review_reason}</span>
+            </div>
+          )}
+          {selectedEvent.original_text && (
+            <p className="text-muted-foreground">
+              <span className="font-mono text-[10px] uppercase tracking-wide text-zinc-400 mr-1.5">
+                Original Transcript:
+              </span>
+              <span className="text-zinc-200">{selectedEvent.original_text}</span>
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Subtitle Text Area */}
       <div className="space-y-1.5">

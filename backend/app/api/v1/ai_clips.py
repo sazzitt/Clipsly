@@ -43,8 +43,28 @@ from backend.app.services.auto_clips.schemas import VALID_DURATION_PRESETS
 from backend.app.services.clip_generation import validate_conversion_mode
 from backend.app.services.queue import job_queue
 from backend.app.services.subtitles.presets import get_preset
+from backend.app.services.subtitles.sync_service import resolve_default_subtitle_language
+from backend.app.services.subtitles.transliteration import (
+    SUBTITLE_LANGUAGE_HINGLISH,
+    VALID_SUBTITLE_LANGUAGES,
+    normalize_subtitle_language,
+)
 
 logger = logging.getLogger("clipsly.ai_clips_api")
+
+
+def _validate_subtitle_language_value(lang: Optional[str]) -> Optional[str]:
+    if lang is None:
+        return None
+    raw = lang.strip().lower()
+    if not raw:
+        return None
+    normalized = normalize_subtitle_language(raw, default="__invalid__")
+    if normalized == "__invalid__" or normalized not in VALID_SUBTITLE_LANGUAGES:
+        raise ValidationError(
+            f"Unsupported subtitle language '{lang}'. Allowed: {', '.join(VALID_SUBTITLE_LANGUAGES)}."
+        )
+    return normalized
 
 router = APIRouter(prefix="/ai-clips", tags=["AI Auto Clips"])
 
@@ -131,6 +151,7 @@ async def _serialize_batch(batch: AutoClipBatch, db: AsyncSession) -> AiAutoClip
         conversion_mode=batch.conversion_mode,
         subtitle_enabled=batch.subtitle_enabled,
         subtitle_style_preset=batch.subtitle_style_preset,
+        subtitle_language=getattr(batch, "subtitle_language", SUBTITLE_LANGUAGE_HINGLISH) or SUBTITLE_LANGUAGE_HINGLISH,
         auto_generate_clips=batch.auto_generate_clips,
         force_cpu=batch.force_cpu,
         transcription_model=batch.transcription_model,
@@ -188,6 +209,9 @@ async def start_ai_auto_clips(
     mode, sub_preset = _validate_mode_and_preset(req.conversion_mode, req.subtitle_preset)
     req.conversion_mode = mode or "BLUR_PAD"
     req.subtitle_preset = sub_preset or "KARAOKE_AMBER"
+    explicit_sub_lang = _validate_subtitle_language_value(req.subtitle_language)
+    resolved_sub_lang = explicit_sub_lang or await resolve_default_subtitle_language(db)
+    req.subtitle_language = resolved_sub_lang
 
     video = await db.get(Video, video_id)
     if not video:
@@ -235,6 +259,7 @@ async def start_ai_auto_clips(
         conversion_mode=req.conversion_mode,
         subtitle_enabled=req.subtitle_enabled,
         subtitle_style_preset=req.subtitle_preset,
+        subtitle_language=resolved_sub_lang,
         auto_generate_clips=req.auto_generate_clips,
         force_cpu=req.force_cpu,
         transcription_model=req.model_name,
@@ -361,6 +386,10 @@ async def _enqueue_generation_action(
                 item.subtitle_preset = sub_preset
     if opts.subtitle_enabled is not None:
         batch.subtitle_enabled = opts.subtitle_enabled
+    if opts.subtitle_language is not None:
+        validated_lang = _validate_subtitle_language_value(opts.subtitle_language)
+        if validated_lang:
+            batch.subtitle_language = validated_lang
     if opts.force_cpu is not None:
         batch.force_cpu = opts.force_cpu
 

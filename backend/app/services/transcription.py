@@ -31,6 +31,12 @@ from backend.app.models.transcript import Transcript
 from backend.app.models.transcript_segment import TranscriptSegment
 from backend.app.models.video import Video
 from backend.app.schemas.transcript import ModelOptionInfo
+from backend.app.services.subtitles.timing_engine import interpolate_missing_word_timestamps
+from backend.app.services.subtitles.transliteration import (
+    contains_arabic_script,
+    contains_cjk,
+    contains_devanagari,
+)
 from backend.app.services.system import check_cuda_available, get_hardware_telemetry
 
 logger = logging.getLogger("clipsly.transcription")
@@ -503,6 +509,131 @@ def merge_chunk_segments(
         merged.append(seg)
 
 
+_SUSPECT_MISDETECTED_LANGS: Set[str] = {
+    "zh", "yue", "ja", "ko", "th", "vi", "mn", "my", "km", "lo",
+    "ur", "ar", "fa", "nn", "sn", "haw",
+}
+
+
+def _resolve_whisper_transcription_params(
+    requested_language: Optional[str],
+) -> Tuple[Optional[str], Optional[str], bool]:
+    """Maps UI/API language selector into (whisper_language, initial_prompt, allow_hinglish_bias).
+
+    Always intended with explicit `task="transcribe"` (never unintended translation).
+    """
+    raw = (requested_language or "").strip().lower()
+    if not raw or raw in {"auto", "auto_detect", "auto-detect"}:
+        return None, None, False
+    if raw in {"hinglish", "hi-en", "hi_en", "roman_hindi", "roman-hindi", "roman"}:
+        return (
+            None,
+            "Guys, aaj hum ek interesting project build karne wale hain. आज हम AI और software के बारे में बात करेंगे।",
+            True,
+        )
+    if raw in {"hindi", "hi", "devanagari"}:
+        return (
+            "hi",
+            "आज हम इस विषय पर बात करेंगे। कृपया सही विराम चिह्न और स्पष्ट शब्दों का प्रयोग करें।",
+            True,
+        )
+    if raw in {"english", "en"}:
+        return (
+            "en",
+            "Today we are going to build a software application cleanly.",
+            False,
+        )
+    return raw, None, False
+
+
+def _has_script_or_lang_anomaly(
+    det_lang: str,
+    det_prob: float,
+    window_segs: List[_GlobalSegment],
+    explicit_lang: Optional[str],
+    allow_hinglish_bias: bool,
+) -> bool:
+    """Detects CJK / Perso-Arabic / unrelated script hallucinations on unforced auto-detect."""
+    if explicit_lang is not None or not window_segs:
+        return False
+
+    combined_text = " ".join(s.text for s in window_segs if s.text)
+    if not combined_text.strip():
+        return False
+
+    if contains_cjk(combined_text) or contains_arabic_script(combined_text):
+        return True
+
+    lang_low = (det_lang or "").lower()
+    if lang_low in _SUSPECT_MISDETECTED_LANGS and (det_prob < 0.85 or allow_hinglish_bias):
+        return True
+    if lang_low not in {"en", "hi"} and det_prob < 0.60:
+        return True
+    return False
+
+
+def _mean_logprob(segs: List[_GlobalSegment]) -> float:
+    vals = [float(s.avg_logprob) for s in segs if getattr(s, "avg_logprob", None) is not None]
+    return sum(vals) / len(vals) if vals else -99.0
+
+
+def _normalize_segment_punctuation_and_words(
+    seg: _GlobalSegment,
+    seg_start_ms: int,
+    seg_end_ms: int,
+    avg_conf: float,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Normalizes punctuation spacing and guarantees strictly monotonic word timings."""
+    cleaned_text = re.sub(r"\s+([,.?!:;।॥])", r"\1", (seg.text or "").strip())
+    cleaned_text = re.sub(r"\s{2,}", " ", cleaned_text)
+    if not cleaned_text:
+        return "", []
+
+    words_data: List[Dict[str, Any]] = []
+    text_tokens = cleaned_text.split()
+
+    if seg.words:
+        cursor_ms = seg_start_ms
+        for w in seg.words:
+            w_tok = (w.word or "").strip()
+            if not w_tok:
+                continue
+            w_tok = re.sub(r"\s+([,.?!:;।॥])", r"\1", w_tok)
+            raw_s = int(round(w.start * 1000))
+            raw_e = int(round(w.end * 1000))
+            w_s = max(cursor_ms, min(seg_end_ms - 1, raw_s))
+            w_e = max(w_s + 1, min(seg_end_ms, raw_e))
+            if w_s < seg_end_ms:
+                w_prob = round(float(w.probability), 3) if w.probability is not None else avg_conf
+                words_data.append({
+                    "word": w_tok,
+                    "start_ms": w_s,
+                    "end_ms": w_e,
+                    "prob": w_prob,
+                })
+                cursor_ms = w_e
+
+    # If Whisper dropped all word timestamps or lost words vs segment text, interpolate aligned words
+    if not words_data or (len(text_tokens) >= 3 and len(words_data) < max(1, len(text_tokens) // 2)):
+        interp = interpolate_missing_word_timestamps(
+            segment_text=cleaned_text,
+            start_ms=seg_start_ms,
+            end_ms=seg_end_ms,
+            confidence=avg_conf,
+        )
+        words_data = [
+            {
+                "word": iw.text,
+                "start_ms": iw.start_ms,
+                "end_ms": iw.end_ms,
+                "prob": round(float(iw.confidence), 3) if iw.confidence is not None else avg_conf,
+            }
+            for iw in interp
+        ]
+
+    return cleaned_text, words_data
+
+
 # ---------------------------------------------------------------------------
 # Core Pipeline: transcribe_audio_pipeline
 # ---------------------------------------------------------------------------
@@ -670,7 +801,9 @@ async def transcribe_audio_pipeline(
         )
 
         raw_segments: List[_GlobalSegment] = []
-        detected_language = language or settings.DEFAULT_WHISPER_LANGUAGE or "en"
+        raw_req_lang = language if language is not None else settings.DEFAULT_WHISPER_LANGUAGE
+        base_whisper_lang, whisper_prompt, allow_hinglish_bias = _resolve_whisper_transcription_params(raw_req_lang)
+        detected_language = base_whisper_lang or "en"
         lang_prob = 1.0
         audio_duration = expected_duration
         last_progress_time = time.time()
@@ -690,18 +823,25 @@ async def transcribe_audio_pipeline(
         ) -> Tuple[List[_GlobalSegment], str, float, float]:
             nonlocal model, actual_device, actual_compute, last_progress_time, last_progress_pct
 
-            async def _run_inference() -> Tuple[List[_GlobalSegment], str, float, float]:
+            async def _run_inference(forced_lang: Optional[str]) -> Tuple[List[_GlobalSegment], str, float, float]:
                 nonlocal last_progress_time, last_progress_pct
+                transcribe_kwargs: Dict[str, Any] = {
+                    "audio": str(target_wav),
+                    "task": "transcribe",
+                    "language": forced_lang,
+                    "beam_size": beam_size,
+                    "word_timestamps": use_word_timestamps,
+                    "vad_filter": use_vad,
+                    "vad_parameters": vad_params,
+                }
+                if whisper_prompt:
+                    transcribe_kwargs["initial_prompt"] = whisper_prompt
+
                 segments_gen, info = await asyncio.to_thread(
                     model.transcribe,
-                    audio=str(target_wav),
-                    language=explicit_lang,
-                    beam_size=beam_size,
-                    word_timestamps=use_word_timestamps,
-                    vad_filter=use_vad,
-                    vad_parameters=vad_params,
+                    **transcribe_kwargs,
                 )
-                det_lang = getattr(info, "language", None) or explicit_lang or "en"
+                det_lang = getattr(info, "language", None) or forced_lang or "en"
                 det_prob = round(float(getattr(info, "language_probability", None) or 1.0), 4)
                 chunk_info_dur = float(getattr(info, "duration", None) or 0.0)
                 window_segs: List[_GlobalSegment] = []
@@ -734,8 +874,33 @@ async def transcribe_audio_pipeline(
                             )
                 return window_segs, det_lang, det_prob, chunk_info_dur
 
+            async def _run_with_anomaly_guard() -> Tuple[List[_GlobalSegment], str, float, float]:
+                window_segs, det_lang, det_prob, chunk_info_dur = await _run_inference(explicit_lang)
+                if _has_script_or_lang_anomaly(det_lang, det_prob, window_segs, explicit_lang, allow_hinglish_bias):
+                    logger.warning(
+                        "Detected anomalous/unrelated transcription language '%s' (prob=%.2f); re-evaluating Hindi/English pass.",
+                        det_lang, det_prob,
+                    )
+                    # Probe Hindi first if Hinglish/Urdu/Arabic; check English too if auto CJK noise
+                    candidates: List[Tuple[List[_GlobalSegment], str, float, float]] = []
+                    probe_langs = ["hi", "en"] if det_lang in {"zh", "yue", "ja", "ko", "nn", "haw", "sn", "cy"} else ["hi"]
+                    for cand_lang in probe_langs:
+                        try:
+                            cand_res = await _run_inference(cand_lang)
+                            cand_txt = " ".join(s.text for s in cand_res[0])
+                            if cand_res[0] and not contains_cjk(cand_txt) and not contains_arabic_script(cand_txt):
+                                candidates.append(cand_res)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception as probe_err:
+                            logger.debug("Language fallback probe '%s' failed: %s", cand_lang, probe_err)
+                    if candidates:
+                        best = max(candidates, key=lambda c: _mean_logprob(c[0]))
+                        return best[0], best[1], max(best[2], 0.75), best[3] or chunk_info_dur
+                return window_segs, det_lang, det_prob, chunk_info_dur
+
             try:
-                return await _run_inference()
+                return await _run_with_anomaly_guard()
             except asyncio.CancelledError:
                 raise
             except Exception as cuda_exc:
@@ -751,7 +916,7 @@ async def transcribe_audio_pipeline(
                         requested_device="cpu",
                         requested_compute_type="int8",
                     )
-                    return await _run_inference()
+                    return await _run_with_anomaly_guard()
                 raise
 
         if expected_duration > eff_threshold:
@@ -766,7 +931,8 @@ async def transcribe_audio_pipeline(
                 audio_path.name, expected_duration, len(chunks), eff_chunk_dur, eff_overlap,
             )
 
-            explicit_lang = language or settings.DEFAULT_WHISPER_LANGUAGE
+            explicit_lang = base_whisper_lang
+            lang_votes: Dict[str, float] = {}
             for idx, (chunk_start_s, chunk_end_s) in enumerate(chunks):
                 if current_job_id in _cancelled_jobs:
                     await _abort_cancelled(current_job_id, video_id)
@@ -787,11 +953,21 @@ async def transcribe_audio_pipeline(
                         total_dur_s=expected_duration,
                         explicit_lang=explicit_lang,
                     )
-                    if idx == 0:
-                        detected_language = chunk_lang
-                        lang_prob = chunk_prob
-                        if explicit_lang is None and chunk_segs:
-                            explicit_lang = chunk_lang
+                    if chunk_segs:
+                        chunk_txt = " ".join(s.text for s in chunk_segs)
+                        if not contains_cjk(chunk_txt) and not contains_arabic_script(chunk_txt):
+                            norm_lang = "hi" if chunk_lang == "ur" else chunk_lang
+                            lang_votes[norm_lang] = lang_votes.get(norm_lang, 0.0) + max(0.2, chunk_prob)
+                            # Keep auto-detect unlocked across code-switched Hinglish chunks so English/Hindi switch naturally;
+                            # lock explicit_lang only for monolingual runs after high-confidence consensus
+                            if (
+                                explicit_lang is None
+                                and not allow_hinglish_bias
+                                and norm_lang in {"en", "hi"}
+                                and chunk_prob >= 0.78
+                                and lang_votes[norm_lang] >= 1.5
+                            ):
+                                explicit_lang = norm_lang
                     merge_chunk_segments(raw_segments, chunk_segs, chunk_start_s, eff_overlap)
                 finally:
                     if chunk_wav.exists():
@@ -799,6 +975,15 @@ async def transcribe_audio_pipeline(
                             chunk_wav.unlink()
                         except OSError:
                             pass
+
+            if base_whisper_lang:
+                detected_language = base_whisper_lang
+            elif lang_votes:
+                detected_language = max(lang_votes.items(), key=lambda kv: kv[1])[0]
+                if "hi" in lang_votes and "en" in lang_votes:
+                    # Preserve 'hi' or 'hi-en'? Keep primary 'hi' so downstream detects Devanagari/mixed context
+                    detected_language = "hi" if lang_votes["hi"] >= lang_votes["en"] * 0.5 else "en"
+                lang_prob = round(min(1.0, lang_votes[detected_language] / max(1, len(chunks))), 4)
             gc.collect()
         else:
             await _update_job_progress(current_job_id, 20.0, f"Transcribing audio with {target_model} ({actual_device})...")
@@ -806,8 +991,10 @@ async def transcribe_audio_pipeline(
                 target_wav=audio_path,
                 offset_s=0.0,
                 total_dur_s=expected_duration,
-                explicit_lang=language or settings.DEFAULT_WHISPER_LANGUAGE,
+                explicit_lang=base_whisper_lang,
             )
+            if detected_language == "ur" and any(contains_devanagari(s.text) for s in raw_segments):
+                detected_language = "hi"
             if info_dur > 0:
                 audio_duration = info_dur
 
@@ -832,34 +1019,21 @@ async def transcribe_audio_pipeline(
         db_segments: List[TranscriptSegment] = []
 
         for idx, seg in enumerate(raw_segments):
-            seg_text = seg.text.strip()
-            if seg_text:
-                full_text_parts.append(seg_text)
-
-            # Parse word-level timing
-            words_data: List[Dict[str, Any]] = []
-            if seg.words:
-                for w in seg.words:
-                    w_start_ms = int(round(w.start * 1000))
-                    w_end_ms = int(round(w.end * 1000))
-                    w_prob = round(float(w.probability), 3) if w.probability is not None else 1.0
-                    words_data.append({
-                        "word": w.word,
-                        "start_ms": w_start_ms,
-                        "end_ms": w_end_ms,
-                        "prob": w_prob,
-                    })
-                total_word_count += len(words_data)
-            else:
-                # Fallback word count from text
-                words_in_text = seg_text.split()
-                total_word_count += len(words_in_text)
-
             start_ms = max(0, int(round(seg.start * 1000)))
             end_ms = max(start_ms + 1, int(round(seg.end * 1000)))
             avg_conf = round(float(math.exp(seg.avg_logprob)), 3) if seg.avg_logprob is not None else 1.0
             avg_conf = max(0.0, min(1.0, avg_conf))
             no_speech = round(float(seg.no_speech_prob), 3) if seg.no_speech_prob is not None else 0.0
+
+            seg_text, words_data = _normalize_segment_punctuation_and_words(
+                seg=seg,
+                seg_start_ms=start_ms,
+                seg_end_ms=end_ms,
+                avg_conf=avg_conf,
+            )
+            if seg_text:
+                full_text_parts.append(seg_text)
+            total_word_count += len(words_data) if words_data else len(seg_text.split())
 
             db_segment = TranscriptSegment(
                 id=str(uuid.uuid4()),
