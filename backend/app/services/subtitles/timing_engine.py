@@ -1,3 +1,4 @@
+import math
 import re
 from typing import List, Optional
 from backend.app.services.subtitles.schemas import CaptionEventData, NormalizedWord
@@ -183,5 +184,61 @@ def chunk_words_into_events(
     # Finalize remaining words
     if current_chunk:
         finalize_chunk()
+
+    return events
+
+
+def balance_portrait_lines(tokens: List[str], max_single_line_chars: int = 24) -> Optional[int]:
+    """Finds a balanced word split index (`after_idx`) for 9:16 2-line captions, or None."""
+    if not tokens or len(tokens) < 4:
+        return None
+    total_len = sum(len(t) for t in tokens) + (len(tokens) - 1)
+    if total_len <= max_single_line_chars:
+        return None
+
+    best_idx: Optional[int] = None
+    best_diff = 10**9
+    for idx in range(1, len(tokens) - 1):
+        left_len = sum(len(t) for t in tokens[: idx + 1]) + idx
+        right_len = sum(len(t) for t in tokens[idx + 1 :]) + (len(tokens) - idx - 2)
+        diff = abs(left_len - right_len)
+        # Prefer slight top-heavy or balanced split where neither line has a tiny stub
+        if diff < best_diff:
+            best_diff = diff
+            best_idx = idx
+    return best_idx
+
+
+def enforce_readable_event_timing(
+    events: List[CaptionEventData],
+    max_cps: float = 20.0,
+    min_duration_ms: int = 550,
+    clip_duration_ms: Optional[int] = None,
+) -> List[CaptionEventData]:
+    """Extends cramped event durations into trailing silence gaps for comfortable reading speed.
+
+    Never shortens word timings, never overlaps subsequent events, and respects clip bounds.
+    """
+    if not events:
+        return events
+
+    count = len(events)
+    for i, ev in enumerate(events):
+        next_start_ms = events[i + 1].start_ms if i + 1 < count else clip_duration_ms
+        if next_start_ms is None:
+            continue
+        max_allowed_end = next_start_ms - 40 if i + 1 < count else next_start_ms
+        if clip_duration_ms is not None:
+            max_allowed_end = min(max_allowed_end, clip_duration_ms)
+        if max_allowed_end <= ev.end_ms:
+            continue
+
+        visible_chars = max(1, len(" ".join((ev.text or "").split())))
+        target_dur_by_cps = int(math.ceil((visible_chars / max(1.0, max_cps)) * 1000.0))
+        desired_dur = max(min_duration_ms, target_dur_by_cps)
+        cur_dur = ev.end_ms - ev.start_ms
+        if cur_dur < desired_dur:
+            # Cap extension at +900ms tail hold so captions don't linger endlessly on long silence
+            ev.end_ms = min(max_allowed_end, ev.start_ms + desired_dur, ev.end_ms + 900)
 
     return events

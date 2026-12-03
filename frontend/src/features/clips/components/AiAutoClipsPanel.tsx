@@ -63,9 +63,9 @@ const SUBTITLE_PRESETS: Array<{ value: string; label: string }> = [
 
 const SUBTITLE_LANGUAGES: Array<{ value: SubtitleLanguageMode; label: string }> = [
   { value: "hinglish", label: "Hinglish (Roman Script) — Default" },
-  { value: "english", label: "English" },
+  { value: "english", label: "English Translation" },
   { value: "hindi", label: "Hindi (Devanagari)" },
-  { value: "auto", label: "Auto Detect" },
+  { value: "auto", label: "Original / Auto Detected" },
 ];
 
 const ACTIVE_BATCH_STATES = new Set(["QUEUED", "ANALYZING", "TRANSCRIBING", "DETECTING", "GENERATING"]);

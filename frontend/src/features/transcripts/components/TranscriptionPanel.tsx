@@ -310,14 +310,37 @@ export const TranscriptionPanel: React.FC<TranscriptionPanelProps> = ({
               className="w-full h-9 rounded-md border border-border bg-background px-3 py-1 text-xs text-foreground focus:outline-none focus:ring-1 focus:ring-primary disabled:opacity-50 font-mono"
               data-testid="model-select"
             >
-              <option value="tiny">tiny (39M params, ~500MB VRAM)</option>
-              <option value="base">base (74M params, ~1GB VRAM)</option>
-              <option value="small">small (244M params, ~2GB VRAM)</option>
+              {modelsData?.models?.length ? (
+                modelsData.models.map((m) => (
+                  <option key={m.model_name} value={m.model_name}>
+                    {m.model_name} ({m.parameters}, ~{m.vram_required_mb}MB VRAM
+                    {m.is_cached_locally ? " · Cached" : ""})
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="tiny">tiny (39M params, ~500MB VRAM)</option>
+                  <option value="base">base (74M params, ~1GB VRAM)</option>
+                  <option value="small">small (244M params, ~2GB VRAM)</option>
+                </>
+              )}
             </select>
             {selectedModelMeta && (
-              <span className="text-[10px] text-muted-foreground block line-clamp-1">
-                {selectedModelMeta.recommended_for}
-              </span>
+              <div className="space-y-0.5">
+                <span className="text-[10px] text-muted-foreground block line-clamp-1">
+                  {selectedModelMeta.recommended_for}
+                </span>
+                <span
+                  data-testid="whisper-model-cache-notice"
+                  className={`text-[10px] block font-medium ${
+                    selectedModelMeta.is_cached_locally ? "text-emerald-400" : "text-amber-300"
+                  }`}
+                >
+                  {selectedModelMeta.is_cached_locally
+                    ? `Cached locally (~${selectedModelMeta.approx_download_size_mb ?? "?"} MB) · Offline Ready`
+                    : `First-time download (~${selectedModelMeta.approx_download_size_mb ?? "?"} MB) · Needs ~${selectedModelMeta.vram_required_mb} MB VRAM`}
+                </span>
+              </div>
             )}
           </div>
 
@@ -408,7 +431,7 @@ export const TranscriptionPanel: React.FC<TranscriptionPanelProps> = ({
               <option value="ru">Russian (ru)</option>
             </select>
             <span className="text-[10px] text-muted-foreground block">
-              Auto-detection queries first 30s
+              Multilingual auto-detection adapts per segment; select Hinglish for code-switched Hindi+English.
             </span>
           </div>
         </div>

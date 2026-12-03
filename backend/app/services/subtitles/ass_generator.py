@@ -27,6 +27,7 @@ from backend.app.services.subtitles.ass_timing import (
 )
 from backend.app.services.subtitles.font_manager import font_manager
 from backend.app.services.subtitles.presets import resolve_style
+from backend.app.services.subtitles.timing_engine import balance_portrait_lines
 from backend.app.services.subtitles.transliteration import contains_devanagari
 
 logger = logging.getLogger("clipsly.subtitles.ass_generator")
@@ -134,6 +135,11 @@ def format_karaoke_dialogue_text(
 
     # If karaoke mode is disabled (empty or None tag), output plain escaped dialogue text
     if not karaoke_tag:
+        if r"\N" not in clean_full_text and "\\\u200cN" not in clean_full_text:
+            plain_tokens = clean_full_text.split()
+            split_idx = balance_portrait_lines(plain_tokens)
+            if split_idx is not None:
+                return f"{' '.join(plain_tokens[: split_idx + 1])}\\N{' '.join(plain_tokens[split_idx + 1 :])}"
         return clean_full_text
 
     if not words_data or not isinstance(words_data, list) or len(words_data) == 0:
@@ -213,21 +219,27 @@ def format_karaoke_dialogue_text(
     if remaining_cs > 0:
         raw_durations_cs[-1] += remaining_cs
 
-    # Assemble tagged karaoke string
+    # Assemble tagged karaoke string with balanced 9:16 2-line wrap on long lines
+    sanitized_tokens = [sanitize_word_token(w["text"]) for w in valid_words]
+    split_idx = (
+        balance_portrait_lines(sanitized_tokens)
+        if r"\N" not in clean_full_text and "\\\u200cN" not in clean_full_text
+        else None
+    )
     parts: List[str] = []
     for i, w in enumerate(valid_words):
         gap = raw_gaps_cs[i]
         dur = raw_durations_cs[i]
-        sanitized_tok = sanitize_word_token(w["text"])
+        sanitized_tok = sanitized_tokens[i]
 
         # If there is a silence gap before the word, encode gap pause tag {\k<gap>}
         if gap > 0:
             parts.append(r"{\k" + str(gap) + r"}")
 
-        # Karaoke tag with word text and trailing space
+        # Karaoke tag with word text and trailing separator (balanced \N or space)
         parts.append(f"{{{karaoke_tag}{dur}}}{sanitized_tok}")
         if i < k - 1:
-            parts.append(" ")
+            parts.append(r"\N" if (split_idx is not None and i == split_idx) else " ")
 
     return "".join(parts)
 

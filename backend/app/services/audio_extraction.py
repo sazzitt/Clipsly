@@ -235,6 +235,7 @@ async def extract_and_preprocess_audio(
     job_id: Optional[str] = None,
     force_reextract: bool = False,
     timeout_seconds: Optional[float] = None,
+    normalize_audio: Optional[bool] = None,
 ) -> AudioAsset:
     """Executes the complete FFmpeg audio extraction and preprocessing pipeline for a video.
 
@@ -346,6 +347,8 @@ async def extract_and_preprocess_audio(
         final_path = (settings.AUDIO_DIR / final_filename).resolve()
         temp_filename = f"temp_{asset_id}.wav"
         temp_path = (settings.TEMP_DIR / temp_filename).resolve()
+        final_path.parent.mkdir(parents=True, exist_ok=True)
+        temp_path.parent.mkdir(parents=True, exist_ok=True)
 
         # Path containment assertion
         if not final_path.is_relative_to(settings.AUDIO_DIR.resolve()):
@@ -357,7 +360,12 @@ async def extract_and_preprocess_audio(
         if current_job_id:
             _active_temp_files[current_job_id] = temp_path
 
-        # 7. Build FFmpeg command for PCM 16kHz mono WAV extraction
+        # 7. Build FFmpeg command for PCM 16kHz mono WAV extraction (+ clean dialogue conditioning)
+        apply_filter = (
+            bool(normalize_audio)
+            if normalize_audio is not None
+            else bool(getattr(settings, "AUDIO_DIALOGUE_FILTER_ENABLED", True))
+        )
         ffmpeg_cmd = [
             "ffmpeg",
             "-v", "error",
@@ -366,12 +374,19 @@ async def extract_and_preprocess_audio(
             "-i", str(resolved_video_path),
             "-map", f"0:{target_stream_idx}",
             "-vn",
+        ]
+        if apply_filter:
+            ffmpeg_cmd.extend([
+                "-af",
+                "highpass=f=65,acompressor=threshold=-22dB:ratio=2.5:attack=10:release=120,alimiter=limit=0.95",
+            ])
+        ffmpeg_cmd.extend([
             "-acodec", "pcm_s16le",
             "-ar", "16000",
             "-ac", "1",
             "-y",
             str(temp_path),
-        ]
+        ])
 
         logger.info("Executing audio extraction: %s", " ".join(ffmpeg_cmd))
 
@@ -448,7 +463,41 @@ async def extract_and_preprocess_audio(
 
         if proc.returncode != 0:
             err_details = stderr_data.decode("utf-8", errors="replace").strip()
-            raise InvalidFileFormatError(f"FFmpeg failed with return code {proc.returncode}: {err_details}")
+            filter_err = any(
+                kw in err_details.lower()
+                for kw in ("filter", "highpass", "acompressor", "alimiter", "option not found")
+            )
+            cancelled = bool(current_job_id and current_job_id in _cancelled_jobs)
+            if apply_filter and filter_err and not cancelled:
+                logger.warning(
+                    "Audio conditioning filter failed (%s); retrying clean raw PCM extraction without -af.",
+                    err_details,
+                )
+                raw_cmd = [
+                    "ffmpeg",
+                    "-v", "error",
+                    "-i", str(resolved_video_path),
+                    "-map", f"0:{target_stream_idx}",
+                    "-vn",
+                    "-acodec", "pcm_s16le",
+                    "-ar", "16000",
+                    "-ac", "1",
+                    "-y",
+                    str(temp_path),
+                ]
+                proc = await asyncio.create_subprocess_exec(
+                    *raw_cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+                if current_job_id:
+                    _active_processes[current_job_id] = proc
+                _, fallback_stderr = await asyncio.wait_for(proc.communicate(), timeout=effective_timeout)
+                if proc.returncode != 0:
+                    fb_err = fallback_stderr.decode("utf-8", errors="replace").strip()
+                    raise InvalidFileFormatError(f"FFmpeg failed with return code {proc.returncode}: {fb_err}")
+            else:
+                raise InvalidFileFormatError(f"FFmpeg failed with return code {proc.returncode}: {err_details}")
 
         # 9. Validate generated output with FFprobe
         validation = await validate_extracted_wav(temp_path, expected_duration=video.duration_seconds)

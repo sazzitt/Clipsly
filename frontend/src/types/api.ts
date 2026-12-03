@@ -252,6 +252,8 @@ export interface ModelOptionInfo {
   description: string;
   parameters: string;
   vram_required_mb: number;
+  approx_download_size_mb?: number | null;
+  is_cached_locally?: boolean;
   recommended_for: string;
   devices_supported: string[];
 }

@@ -121,6 +121,8 @@ class ModelOptionInfo(BaseModel):
     description: str
     parameters: str
     vram_required_mb: int
+    approx_download_size_mb: Optional[int] = None
+    is_cached_locally: bool = False
     recommended_for: str
     devices_supported: List[str]
 

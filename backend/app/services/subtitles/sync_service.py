@@ -22,6 +22,7 @@ from backend.app.services.subtitles.schemas import (
 )
 from backend.app.services.subtitles.timing_engine import (
     chunk_words_into_events,
+    enforce_readable_event_timing,
     interpolate_missing_word_timestamps,
 )
 from backend.app.services.subtitles.transliteration import (
@@ -182,6 +183,12 @@ def generate_caption_events_for_clip(
         events=events,
         target_language=target_language,
         source_language=source_language,
+    )
+    events = enforce_readable_event_timing(
+        events=events,
+        max_cps=20.0,
+        min_duration_ms=550,
+        clip_duration_ms=clip_duration_ms,
     )
 
     validate_caption_events(events, clip_duration_ms)

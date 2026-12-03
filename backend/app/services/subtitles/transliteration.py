@@ -37,8 +37,8 @@ SUBTITLE_LANGUAGE_METADATA: List[Dict[str, str]] = [
     },
     {
         "id": SUBTITLE_LANGUAGE_ENGLISH,
-        "label": "English",
-        "description": "Explicit English subtitle output (flags uncertain non-English lines for manual review).",
+        "label": "English Translation",
+        "description": "Translates spoken Hindi/Hinglish into natural English while preserving technical terms and timestamps.",
     },
     {
         "id": SUBTITLE_LANGUAGE_HINDI,
@@ -47,8 +47,8 @@ SUBTITLE_LANGUAGE_METADATA: List[Dict[str, str]] = [
     },
     {
         "id": SUBTITLE_LANGUAGE_AUTO,
-        "label": "Auto Detect",
-        "description": "Preserves the detected spoken transcript script as transcribed.",
+        "label": "Original / Auto Detected",
+        "description": "Preserves the recognized spoken transcript language and original script without translation.",
     },
 ]
 
@@ -1160,67 +1160,16 @@ def transform_words_for_subtitle_language(
             review_reason=reasons[0] if reasons else None,
         )
 
-    # Explicit English translation mode
-    if (source_language or "").lower() == "en" and not contains_devanagari(original_text):
-        # Already English transcript: check only for unexpected script contamination
-        for w in word_list:
-            if contains_cjk(w.text) or contains_arabic_script(w.text) or "\ufffd" in w.text:
-                reasons.append("Non-English script or invalid character detected; review recommended.")
-            out_words.append(
-                NormalizedWord(
-                    text=w.text,
-                    start_ms=w.start_ms,
-                    end_ms=w.end_ms,
-                    confidence=w.confidence,
-                )
-            )
-        return TransformedSubtitleLine(
-            text=original_text,
-            original_text=original_text,
-            words=out_words,
-            needs_review=bool(reasons),
-            review_reason=reasons[0] if reasons else None,
-        )
+    # Stage C: Explicit English Translation mode (separated cleanly from recognition & transliteration)
+    from backend.app.services.subtitles.translator import translate_words_to_english
 
-    # Non-English / Hinglish source explicitly converted to English per token preserving word timing
-    for w in word_list:
-        new_tok, flagged, reason = _apply_english_token_best_effort(w.text)
-        if flagged and reason and reason not in reasons:
-            reasons.append(reason)
-        out_words.append(
-            NormalizedWord(
-                text=new_tok or w.text,
-                start_ms=w.start_ms,
-                end_ms=w.end_ms,
-                confidence=w.confidence,
-            )
-        )
-
-    phrase_out, clause_flagged, clause_reason = _translate_clause_to_english_best_effort(
-        " ".join(w.text for w in out_words)
-    )
-    if clause_flagged and clause_reason and clause_reason not in reasons:
-        reasons.append(clause_reason)
-
-    # If the source contained Devanagari / Hinglish tokens and untranslated Roman Hindi markers
-    # remain, preserve word timings and flag for user review rather than pretending fluency.
-    remaining_hindi_markers = {
-        tok.strip(",.?!:;\"'()").lower()
-        for tok in phrase_out.split()
-        if tok.strip(",.?!:;\"'()").lower() in set(_HINGLISH_TO_DEVANAGARI.keys())
-        and tok.strip(",.?!:;\"'()").lower() not in _HINGLISH_WORD_GLOSSARY
-    }
-    if remaining_hindi_markers and not reasons:
-        reasons.append(
-            "Partial offline English translation; some Hindi words preserved cleanly for manual review."
-        )
-
+    translated = translate_words_to_english(word_list, source_language=source_language)
     return TransformedSubtitleLine(
-        text=phrase_out or original_text,
+        text=translated.text or original_text,
         original_text=original_text,
-        words=out_words,
-        needs_review=bool(reasons),
-        review_reason=reasons[0] if reasons else None,
+        words=translated.words or word_list,
+        needs_review=translated.needs_review,
+        review_reason=translated.review_reason,
     )
 
 

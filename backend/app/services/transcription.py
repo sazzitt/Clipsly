@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import dataclass
 import gc
+import inspect
 import json
 import logging
 import math
@@ -31,6 +32,11 @@ from backend.app.models.transcript import Transcript
 from backend.app.models.transcript_segment import TranscriptSegment
 from backend.app.models.video import Video
 from backend.app.schemas.transcript import ModelOptionInfo
+from backend.app.services.subtitles.correction_layer import (
+    apply_controlled_corrections,
+    merge_split_tech_word_entries,
+    normalize_recognized_token,
+)
 from backend.app.services.subtitles.timing_engine import interpolate_missing_word_timestamps
 from backend.app.services.subtitles.transliteration import (
     contains_arabic_script,
@@ -78,24 +84,40 @@ SUPPORTED_MODELS: Dict[str, Dict[str, Any]] = {
         "description": "Ultra-lightweight 39M parameter model. Fast transcription, minimal memory usage.",
         "parameters": "39M",
         "vram_required_mb": 500,
+        "approx_download_size_mb": 75,
         "recommended_for": "Low-resource environments, fast testing, speech alignment",
         "devices_supported": ["cuda", "cpu"],
     },
     "base": {
-        "description": "Standard 74M parameter model. Excellent balance of speed, accuracy, and VRAM efficiency.",
+        "description": "Standard 74M parameter model. Balanced speed and accuracy under 4GB VRAM.",
         "parameters": "74M",
         "vram_required_mb": 1000,
-        "recommended_for": "Default candidate for workstation (RTX 3050 4GB VRAM)",
+        "approx_download_size_mb": 145,
+        "recommended_for": "Default offline model on RTX 3050 4GB VRAM",
         "devices_supported": ["cuda", "cpu"],
     },
     "small": {
-        "description": "High-accuracy 244M parameter model. Enhanced vocabulary and punctuation handling.",
+        "description": "Higher-capacity 244M parameter model. Better Hindi/Hinglish acoustic fidelity when cached.",
         "parameters": "244M",
         "vram_required_mb": 2000,
-        "recommended_for": "Complex dialogue, technical podcasts, multi-speaker content",
+        "approx_download_size_mb": 480,
+        "recommended_for": "Mixed Hindi-English speech, technical podcasts (requires ~480MB local storage)",
         "devices_supported": ["cuda", "cpu"],
     },
 }
+
+
+def is_whisper_model_cached(model_name: str, download_root: Optional[Path] = None) -> bool:
+    """Checks whether a CTranslate2 Faster-Whisper model snapshot already exists locally."""
+    root = Path(download_root or settings.WHISPER_MODELS_DIR)
+    snapshots_dir = root / f"models--Systran--faster-whisper-{model_name}" / "snapshots"
+    if not snapshots_dir.is_dir():
+        return False
+    for snap in snapshots_dir.iterdir():
+        model_bin = snap / "model.bin"
+        if model_bin.is_file() and model_bin.stat().st_size > 0:
+            return True
+    return False
 
 # Concurrency locks and active job tracking
 _transcription_lock = asyncio.Lock()
@@ -118,13 +140,15 @@ class WhisperModelManager:
         self._compute_type_used: str = "int8"
 
     def get_supported_models(self) -> List[ModelOptionInfo]:
-        """Returns metadata specifications for all supported Faster-Whisper model sizes."""
+        """Returns metadata specifications and offline cache status for all supported models."""
         return [
             ModelOptionInfo(
                 model_name=k,
                 description=v["description"],
                 parameters=v["parameters"],
                 vram_required_mb=v["vram_required_mb"],
+                approx_download_size_mb=v.get("approx_download_size_mb"),
+                is_cached_locally=is_whisper_model_cached(k),
                 recommended_for=v["recommended_for"],
                 devices_supported=v["devices_supported"],
             )
@@ -260,14 +284,7 @@ class WhisperModelManager:
         """Instantiates Faster-Whisper WhisperModel (runs in worker thread)."""
         from faster_whisper import WhisperModel
 
-        snapshots_dir = Path(download_root) / f"models--Systran--faster-whisper-{model_name}" / "snapshots"
-        local_only = False
-        if snapshots_dir.is_dir():
-            for snap in snapshots_dir.iterdir():
-                model_bin = snap / "model.bin"
-                if model_bin.is_file() and model_bin.stat().st_size > 0:
-                    local_only = True
-                    break
+        local_only = is_whisper_model_cached(model_name, Path(download_root))
 
         return WhisperModel(
             model_size_or_path=model_name,
@@ -506,6 +523,31 @@ def merge_chunk_segments(
             if seg.end <= seg.start + 0.02 or not seg.text.strip():
                 continue
 
+        # Token-level seam suffix/prefix deduplication near chunk boundary
+        if seg.start <= chunk_start_s + overlap_s + 0.35 and (seg.start - prev_last.end) <= 1.5:
+            prev_toks = [
+                re.sub(r"[^\w\u0900-\u097F]+", "", t.lower())
+                for t in (prev_last.text or "").split()
+            ]
+            prev_toks = [t for t in prev_toks if t]
+            if seg.words and len(seg.words) >= 2 and prev_toks:
+                cur_toks = [
+                    re.sub(r"[^\w\u0900-\u097F]+", "", (w.word or "").strip().lower())
+                    for w in seg.words
+                ]
+                max_k = min(4, len(prev_toks), len(cur_toks) - 1)
+                overlap_k = 0
+                for k in range(max_k, 0, -1):
+                    if prev_toks[-k:] == cur_toks[:k]:
+                        overlap_k = k
+                        break
+                if overlap_k > 0:
+                    kept_words = seg.words[overlap_k:]
+                    if kept_words:
+                        seg.words = kept_words
+                        seg.text = " ".join((w.word or "").strip() for w in kept_words if (w.word or "").strip()).strip()
+                        seg.start = max(prev_last.end, kept_words[0].start)
+
         merged.append(seg)
 
 
@@ -528,7 +570,7 @@ def _resolve_whisper_transcription_params(
     if raw in {"hinglish", "hi-en", "hi_en", "roman_hindi", "roman-hindi", "roman"}:
         return (
             None,
-            "Guys, aaj hum ek interesting project build karne wale hain. आज हम AI और software के बारे में बात करेंगे।",
+            "Guys, aaj hum ek interesting AI aur Python FastAPI project build karne wale hain. आज हम AI और software workflow के बारे में बात करेंगे।",
             True,
         )
     if raw in {"hindi", "hi", "devanagari"}:
@@ -583,9 +625,8 @@ def _normalize_segment_punctuation_and_words(
     seg_end_ms: int,
     avg_conf: float,
 ) -> Tuple[str, List[Dict[str, Any]]]:
-    """Normalizes punctuation spacing and guarantees strictly monotonic word timings."""
-    cleaned_text = re.sub(r"\s+([,.?!:;।॥])", r"\1", (seg.text or "").strip())
-    cleaned_text = re.sub(r"\s{2,}", " ", cleaned_text)
+    """Normalizes punctuation spacing, technical casing, and strictly monotonic word timings."""
+    cleaned_text = apply_controlled_corrections(seg.text or "")
     if not cleaned_text:
         return "", []
 
@@ -595,10 +636,9 @@ def _normalize_segment_punctuation_and_words(
     if seg.words:
         cursor_ms = seg_start_ms
         for w in seg.words:
-            w_tok = (w.word or "").strip()
+            w_tok = normalize_recognized_token(w.word or "")
             if not w_tok:
                 continue
-            w_tok = re.sub(r"\s+([,.?!:;।॥])", r"\1", w_tok)
             raw_s = int(round(w.start * 1000))
             raw_e = int(round(w.end * 1000))
             w_s = max(cursor_ms, min(seg_end_ms - 1, raw_s))
@@ -612,6 +652,12 @@ def _normalize_segment_punctuation_and_words(
                     "prob": w_prob,
                 })
                 cursor_ms = w_e
+
+        words_data = merge_split_tech_word_entries(words_data)
+        if words_data:
+            # Align first word capitalization cleanly to Stage A sentence start
+            if text_tokens and words_data[0]["word"].lower() == text_tokens[0].lower():
+                words_data[0]["word"] = text_tokens[0]
 
     # If Whisper dropped all word timestamps or lost words vs segment text, interpolate aligned words
     if not words_data or (len(text_tokens) >= 3 and len(words_data) < max(1, len(text_tokens) // 2)):
@@ -632,6 +678,29 @@ def _normalize_segment_punctuation_and_words(
         ]
 
     return cleaned_text, words_data
+
+
+def _build_supported_transcribe_kwargs(
+    model: Any,
+    base_kwargs: Dict[str, Any],
+    optional_kwargs: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Filters optional Faster-Whisper kwargs against `model.transcribe` signature safely."""
+    merged = dict(base_kwargs)
+    try:
+        sig = inspect.signature(model.transcribe)
+        params = sig.parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+    except (ValueError, TypeError):
+        params = {}
+        accepts_var_kw = True
+
+    for key, val in optional_kwargs.items():
+        if val is None:
+            continue
+        if accepts_var_kw or key in params:
+            merged[key] = val
+    return merged
 
 
 # ---------------------------------------------------------------------------
@@ -825,7 +894,7 @@ async def transcribe_audio_pipeline(
 
             async def _run_inference(forced_lang: Optional[str]) -> Tuple[List[_GlobalSegment], str, float, float]:
                 nonlocal last_progress_time, last_progress_pct
-                transcribe_kwargs: Dict[str, Any] = {
+                base_kwargs: Dict[str, Any] = {
                     "audio": str(target_wav),
                     "task": "transcribe",
                     "language": forced_lang,
@@ -835,7 +904,23 @@ async def transcribe_audio_pipeline(
                     "vad_parameters": vad_params,
                 }
                 if whisper_prompt:
-                    transcribe_kwargs["initial_prompt"] = whisper_prompt
+                    base_kwargs["initial_prompt"] = whisper_prompt
+
+                optional_kwargs: Dict[str, Any] = {
+                    "multilingual": forced_lang is None,
+                    "repetition_penalty": float(getattr(settings, "WHISPER_REPETITION_PENALTY", 1.12)),
+                    "no_repeat_ngram_size": int(getattr(settings, "WHISPER_NO_REPEAT_NGRAM_SIZE", 3)),
+                    "compression_ratio_threshold": float(getattr(settings, "WHISPER_COMPRESSION_RATIO_THRESHOLD", 2.2)),
+                    "hallucination_silence_threshold": float(getattr(settings, "WHISPER_HALLUCINATION_SILENCE_THRESHOLD", 1.5)),
+                    "hotwords": getattr(settings, "WHISPER_HOTWORDS", None) or None,
+                    "language_detection_segments": (
+                        int(getattr(settings, "WHISPER_LANG_DETECTION_SEGMENTS", 3))
+                        if forced_lang is None
+                        else None
+                    ),
+                    "temperature": [0.0, 0.2, 0.4],
+                }
+                transcribe_kwargs = _build_supported_transcribe_kwargs(model, base_kwargs, optional_kwargs)
 
                 segments_gen, info = await asyncio.to_thread(
                     model.transcribe,
@@ -881,9 +966,9 @@ async def transcribe_audio_pipeline(
                         "Detected anomalous/unrelated transcription language '%s' (prob=%.2f); re-evaluating Hindi/English pass.",
                         det_lang, det_prob,
                     )
-                    # Probe Hindi first if Hinglish/Urdu/Arabic; check English too if auto CJK noise
+                    # Probe Hindi + English cleanly when auto/Hinglish hits suspect misdetected language
                     candidates: List[Tuple[List[_GlobalSegment], str, float, float]] = []
-                    probe_langs = ["hi", "en"] if det_lang in {"zh", "yue", "ja", "ko", "nn", "haw", "sn", "cy"} else ["hi"]
+                    probe_langs = ["hi", "en"]
                     for cand_lang in probe_langs:
                         try:
                             cand_res = await _run_inference(cand_lang)

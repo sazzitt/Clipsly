@@ -65,13 +65,24 @@ class Settings(BaseSettings):
     LONG_AUDIO_CHUNK_SECONDS: float = 900.0            # 15-minute sequential transcription windows
     LONG_AUDIO_CHUNK_OVERLAP_SECONDS: float = 5.0      # 5s boundary overlap for seam deduplication
 
-    # Silero VAD Settings (Section 8)
+    # Silero VAD & Audio Conditioning Settings (tuned for mixed Hindi/Hinglish/Indian-English speech)
     VAD_ENABLED: bool = True
-    VAD_THRESHOLD: float = 0.5
-    VAD_MIN_SPEECH_DURATION_MS: int = 250
+    VAD_THRESHOLD: float = 0.38
+    VAD_MIN_SPEECH_DURATION_MS: int = 200
     VAD_MAX_SPEECH_DURATION_S: float = 30.0
-    VAD_MIN_SILENCE_DURATION_MS: int = 2000
-    VAD_SPEECH_PAD_MS: int = 400
+    VAD_MIN_SILENCE_DURATION_MS: int = 600
+    VAD_SPEECH_PAD_MS: int = 180
+    AUDIO_DIALOGUE_FILTER_ENABLED: bool = True
+
+    # Anti-Hallucination & Code-Switching Whisper Inference Guardrails
+    WHISPER_REPETITION_PENALTY: float = 1.12
+    WHISPER_NO_REPEAT_NGRAM_SIZE: int = 3
+    WHISPER_COMPRESSION_RATIO_THRESHOLD: float = 2.2
+    WHISPER_HALLUCINATION_SILENCE_THRESHOLD: float = 1.5
+    WHISPER_HOTWORDS: str = (
+        "AI, API, Python, React, FastAPI, FFmpeg, Clipsly, Whisper, CUDA, VRAM, "
+        "project, software, server, database, coding, subscribe, guys"
+    )
 
     DEFAULT_VIDEO_ENCODER: str = "h264_nvenc"
     MIN_FREE_DISK_SPACE_GB: int = 10

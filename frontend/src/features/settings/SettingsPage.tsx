@@ -241,9 +241,9 @@ export const SettingsPage: React.FC = () => {
                   className="w-full h-9 rounded-md border border-border bg-background px-2.5 text-xs text-foreground"
                 >
                   <option value="hinglish">Hinglish (Roman Script) — Default</option>
-                  <option value="english">English</option>
+                  <option value="english">English Translation</option>
                   <option value="hindi">Hindi (Devanagari)</option>
-                  <option value="auto">Auto Detect</option>
+                  <option value="auto">Original / Auto Detected</option>
                 </select>
                 <p className="text-[11px] text-muted-foreground">
                   Hinglish keeps English words in English and transliterates Hindi speech into natural Roman script.

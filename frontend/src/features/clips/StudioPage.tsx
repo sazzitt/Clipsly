@@ -1233,9 +1233,9 @@ export const StudioPage: React.FC = () => {
                       className="w-full h-8 rounded-md border border-border bg-background px-2 text-xs text-foreground"
                     >
                       <option value="hinglish">Hinglish (Roman Script) — Default</option>
-                      <option value="english">English</option>
+                      <option value="english">English Translation</option>
                       <option value="hindi">Hindi (Devanagari)</option>
-                      <option value="auto">Auto Detect</option>
+                      <option value="auto">Original / Auto Detected</option>
                     </select>
                   </div>
                   <Button
@@ -1279,9 +1279,9 @@ export const StudioPage: React.FC = () => {
                       className="h-7 rounded border border-border bg-background px-2 text-[11px] text-foreground"
                     >
                       <option value="hinglish">Hinglish (Roman)</option>
-                      <option value="english">English</option>
+                      <option value="english">English Translation</option>
                       <option value="hindi">Hindi (Devanagari)</option>
-                      <option value="auto">Auto Detect</option>
+                      <option value="auto">Original / Auto Detected</option>
                     </select>
                   </div>
                   <Button
